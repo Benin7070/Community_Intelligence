@@ -108,16 +108,23 @@ export function PipelineProvider({ children }) {
         
         messages.forEach(m => {
           if (m.role === 'user') {
-            if (currentTurn) turns.push(currentTurn);
+            if (currentTurn) {
+              if (currentTurn.loading) {
+                currentTurn.loading = false;
+                currentTurn.error = 'No response was saved for this query (it may have timed out or failed).';
+              }
+              turns.push(currentTurn);
+            }
             currentTurn = {
               id: m.id.replace('_u', ''),
               chatId: chatId,
               messageId: m.id.replace('_u', ''),
               query: m.preview_text,
               timestamp: new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-              loading: true, // We set to loading until R2 is fetched if there's an assistant response next
+              loading: true,
               data: null,
               r2_url: null,
+              error: null,
               votedPreference: null,
               isLocked: false
             };
@@ -127,10 +134,18 @@ export function PipelineProvider({ children }) {
             currentTurn.competitorModel = m.competitor_model;
             currentTurn.isLocked = m.is_locked;
             currentTurn.votedPreference = m.voted_preference;
-            // The actual heavy data will be loaded lazily in the component using the r2_url
+            if (!m.r2_url) {
+              currentTurn.error = 'Response payload URL is missing in database.';
+            }
           }
         });
-        if (currentTurn) turns.push(currentTurn);
+        if (currentTurn) {
+          if (currentTurn.loading) {
+            currentTurn.loading = false;
+            currentTurn.error = 'No response was saved for this query (it may have timed out or failed).';
+          }
+          turns.push(currentTurn);
+        }
         
         setChatMessages(turns);
       }
@@ -189,6 +204,9 @@ export function PipelineProvider({ children }) {
       setTimerText(`${elapsed}s`);
     }, 100);
 
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 90000);
+
     try {
       const token = localStorage.getItem('auth_token');
       const response = await fetch(`${API_BASE}/query`, {
@@ -197,6 +215,7 @@ export function PipelineProvider({ children }) {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
+        signal: controller.signal,
         body: JSON.stringify({
           query: trimmedQuery,
           chat_id: activeChatId,
@@ -224,8 +243,11 @@ export function PipelineProvider({ children }) {
         return m;
       }));
     } catch (err) {
+      const errMessage = err.name === 'AbortError'
+        ? 'Pipeline request timed out after 90s.'
+        : (err.message || 'An error occurred during pipeline execution');
       console.error('[Pipeline] Execution error:', err);
-      setError(err.message || 'An error occurred during pipeline execution');
+      setError(errMessage);
       stopTimer();
       setTimerText('Error');
 
@@ -234,12 +256,13 @@ export function PipelineProvider({ children }) {
           return {
             ...m,
             loading: false,
-            error: err.message
+            error: errMessage
           };
         }
         return m;
       }));
     } finally {
+      clearTimeout(timeoutId);
       lastActiveRequestTimeRef.current = Date.now();
       setLoading(false);
       // Refresh chat history to update sidebar

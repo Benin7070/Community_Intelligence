@@ -68,6 +68,7 @@ async def run_query(
         db.commit()
 
         pipeline_mode = settings.pipeline_mode if settings else "real"
+        router_tokens = 0
         
         # --- DYNAMIC ROUTING FROM TEST RIG DEPLOYMENT ---
         if pipeline_mode == "real":
@@ -83,14 +84,15 @@ async def run_query(
                             from testrig.classifier_node import execute_classifier_node
                             await manager.broadcast({"module": "0.0 Query Router", "status": "started", "details": {"task": "Classifying query intent"}})
                             classification = await execute_classifier_node(request.query)
+                            router_tokens = int(classification.get("token_usage", 0) or 0)
                             dest = classification.get("destination")
                             
                             # Follow the visual rule set in Test Rig
                             if dest != rule.get("value"):
                                 pipeline_mode = "standard"
-                                await manager.broadcast({"module": "0.0 Query Router", "status": "completed", "details": {"note": f"Routed to Standard LLM (Intent: {dest})", "confidence": classification.get("confidence")}})
+                                await manager.broadcast({"module": "0.0 Query Router", "status": "completed", "details": {"note": f"Routed to Standard LLM (Intent: {dest})", "confidence": classification.get("confidence"), "token_usage": router_tokens}})
                             else:
-                                await manager.broadcast({"module": "0.0 Query Router", "status": "completed", "details": {"note": f"Routed to CI Pipeline (Intent: {dest})", "confidence": classification.get("confidence")}})
+                                await manager.broadcast({"module": "0.0 Query Router", "status": "completed", "details": {"note": f"Routed to CI Pipeline (Intent: {dest})", "confidence": classification.get("confidence"), "token_usage": router_tokens}})
                 except Exception as e:
                     print(f"Routing rule error: {e}")
                     pass
@@ -139,7 +141,13 @@ async def run_query(
             headline_answer = m6_data.get("headline_answer", "")
             detailed_synthesis = m6_data.get("detailed_synthesis", "")
             confidence_explanation = m6_data.get("confidence_explanation", "")
-            ci_token_usage = m6_data.get("ci_token_usage", 0)
+            ci_token_usage = (
+                router_tokens
+                + int(m1_data.get("_meta", {}).get("token_usage", 0) or 0)
+                + int(m2_data.get("_meta", {}).get("token_usage", 0) or 0)
+                + int(m3_data.get("_meta", {}).get("token_usage", 0) or 0)
+                + int(m6_data.get("ci_token_usage", 0) or 0)
+            )
             
             # Generate Competitor Baseline
             from llm.provider import LLMProvider
@@ -195,14 +203,16 @@ async def run_query(
             await manager.broadcast({"module": "Standard LLM Generation", "status": "started", "details": {"task": "Generating generic response"}})
             
             prompt = f"You are a helpful assistant. Please answer the following query: {request.query}"
-            raw_response = await provider.generate_completion(prompt, model_preference=competitor_model)
+            raw_response, std_tokens = await provider.generate_completion_with_usage(prompt, model_preference=competitor_model)
             
             headline_answer = "Generated via Standard LLM."
-            detailed_synthesis = raw_response
+            detailed_synthesis = raw_response or "No LLM provider configured."
             chatgpt_response = raw_response
+            ci_token_usage = router_tokens + int(std_tokens or 0)
+            competitor_tokens = int(std_tokens or 0)
             confidence_explanation = "Confidence: Unknown (Standard LLMs do not calibrate confidence)."
             
-            await manager.broadcast({"module": "Standard LLM Generation", "status": "completed", "details": {"headline": "Standard LLM Response ready."}})
+            await manager.broadcast({"module": "Standard LLM Generation", "status": "completed", "details": {"headline": "Standard LLM Response ready.", "token_usage": std_tokens}})
 
         ci_latency_ms = round((time.time() - ci_start) * 1000)
         

@@ -10,37 +10,80 @@ export default function ChatTurnItem({ message, onSelectPreference, onLockPrefer
 
   const [localData, setLocalData] = useState(data);
   const [isFetchingR2, setIsFetchingR2] = useState(false);
+  const [fetchError, setFetchError] = useState(null);
+  const [retryTick, setRetryTick] = useState(0);
 
-  // Lazy load R2 JSON for historical chats
+  // Lazy load R2 JSON for historical chats with timeout & 404 error handling
   useEffect(() => {
+    if (data) {
+      setLocalData(data); // Sync if pipeline provides data live
+      setFetchError(null);
+      return;
+    }
+
     if (!localData && message.r2_url) {
+      const controller = new AbortController();
+      let didTimeout = false;
+      const timeoutId = setTimeout(() => {
+        didTimeout = true;
+        controller.abort();
+      }, 10000);
+
       setIsFetchingR2(true);
+      setFetchError(null);
+
       const token = localStorage.getItem('auth_token');
       const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
-      
+
       // If it's a backend relative route, prefix with API_ROOT, else use as is
       let fetchUrl = message.r2_url;
       if (fetchUrl.startsWith('/api')) {
         fetchUrl = `${API_ROOT}${fetchUrl}`;
       }
-      
-      fetch(fetchUrl, { headers })
-        .then(res => {
-          if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
+
+      fetch(fetchUrl, { headers, signal: controller.signal })
+        .then(async (res) => {
+          if (!res.ok) {
+            let detail = '';
+            try {
+              const errJson = await res.json();
+              detail = errJson?.detail ? ` (${errJson.detail})` : '';
+            } catch {
+              // ignore non-JSON error body
+            }
+            if (res.status === 404) {
+              throw new Error(`Response payload not found (404)${detail}.`);
+            }
+            throw new Error(`Failed to load response payload (HTTP ${res.status})${detail}.`);
+          }
           return res.json();
         })
         .then(json => {
           setLocalData(json);
+          setFetchError(null);
           setIsFetchingR2(false);
         })
         .catch(err => {
-          console.error("Failed to fetch R2 payload:", err);
+          if (err.name === 'AbortError' && !didTimeout) {
+            return; // Component unmounted or dependency changed
+          }
+          const msg = didTimeout
+            ? 'Request timed out while loading saved response (10s).'
+            : (err.message || 'Failed to load saved response.');
+          console.error('Failed to fetch R2 payload:', err);
+          setFetchError(msg);
           setIsFetchingR2(false);
+        })
+        .finally(() => {
+          clearTimeout(timeoutId);
         });
-    } else if (data) {
-      setLocalData(data); // Sync if pipeline provides data live
+
+      return () => {
+        clearTimeout(timeoutId);
+        controller.abort();
+      };
     }
-  }, [data, message.r2_url]);
+  }, [data, localData, message.r2_url, retryTick]);
 
   const primaryCluster = (localData?.consensus_clusters && localData.consensus_clusters[0]) || null;
   const confidence = primaryCluster ? primaryCluster.confidence_score : 0.88;
@@ -127,7 +170,7 @@ export default function ChatTurnItem({ message, onSelectPreference, onLockPrefer
       </div>
 
       {/* 2. Loading State */}
-      {loading && (
+      {loading && !error && !fetchError && (
         <div
           className="glass-card dual-loading-box"
           style={{
@@ -158,13 +201,14 @@ export default function ChatTurnItem({ message, onSelectPreference, onLockPrefer
         </div>
       )}
 
-      {/* 3. Error State */}
-      {error && !loading && (
+      {/* 3. Error State (Synthesis or Historical Payload Fetch Error) */}
+      {(error || fetchError) && !loading && !isFetchingR2 && (
         <div
           className="chatgpt-alert-box"
           style={{
             display: 'flex',
             alignItems: 'center',
+            justifyContent: 'space-between',
             gap: '12px',
             padding: '14px 18px',
             background: 'rgba(239, 68, 68, 0.1)',
@@ -173,12 +217,33 @@ export default function ChatTurnItem({ message, onSelectPreference, onLockPrefer
             color: '#ef4444'
           }}
         >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
-          </svg>
-          <div>
-            <strong>Synthesis Error:</strong> {error}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ flexShrink: 0 }}>
+              <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
+            </svg>
+            <div>
+              <strong>{error ? 'Synthesis Error:' : 'Load Error:'}</strong> {error || fetchError}
+            </div>
           </div>
+          {fetchError && !error && (
+            <button
+              type="button"
+              onClick={() => setRetryTick(t => t + 1)}
+              style={{
+                background: 'rgba(239, 68, 68, 0.18)',
+                border: '1px solid rgba(239, 68, 68, 0.45)',
+                color: '#fca5a5',
+                padding: '5px 12px',
+                borderRadius: '8px',
+                fontSize: '12px',
+                fontWeight: 600,
+                cursor: 'pointer',
+                flexShrink: 0
+              }}
+            >
+              Retry
+            </button>
+          )}
         </div>
       )}
 

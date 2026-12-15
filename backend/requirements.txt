@@ -18,3 +18,5 @@ pydantic[email]
 gunicorn
 boto3
 scikit-learn
+joblib
+python-dateutil

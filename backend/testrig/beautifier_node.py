@@ -78,8 +78,11 @@ Return a valid JSON object matching exactly this schema:
   "confidence_explanation": "A short sentence explaining why you are confident based on the weights."
 }}
 """
+    tokens = 0
     try:
         resp, tokens = await provider.generate_completion_with_usage(prompt)
+        if not resp:
+            raise ValueError("No LLM response received for synthesis beautification.")
         clean_json = resp.replace('```json', '').replace('```', '').strip()
         data = json.loads(clean_json)
         data["ci_token_usage"] = tokens
@@ -88,5 +91,6 @@ Return a valid JSON object matching exactly this schema:
         return {
             "headline_answer": "Error generating final response.",
             "detailed_synthesis": f"An error occurred while beautifying the output: {str(e)}",
-            "confidence_explanation": "Error"
+            "confidence_explanation": "Error",
+            "ci_token_usage": tokens
         }

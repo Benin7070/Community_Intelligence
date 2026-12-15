@@ -34,7 +34,7 @@ async def execute_claim_modeling_node(acquired_data: dict) -> dict:
     # 2. Use LLM to extract structured claims for ALL posts in a single batch
     # No filtering is done here (unlike before), we extract all claims.
     if not posts_to_process:
-        return {"_meta": {"note": "No posts to process"}, "claims": []}
+        return {"_meta": {"note": "No posts to process", "token_usage": 0}, "claims": []}
 
     prompt = (
         "You are an AI data extractor. Read the following JSON list of forum posts. "
@@ -46,8 +46,11 @@ async def execute_claim_modeling_node(acquired_data: dict) -> dict:
         "Posts Data:\n" + json.dumps([{"id": p["id"], "title": p["title"], "body": p["body_snippet"]} for p in posts_to_process])
     )
     
+    claim_tokens = 0
     try:
-        llm_resp = await provider.generate_completion(prompt)
+        llm_resp, claim_tokens = await provider.generate_completion_with_usage(prompt)
+        if not llm_resp:
+            raise ValueError("No LLM response received for claim extraction.")
         # Clean up potential markdown code blocks
         clean_json = llm_resp.replace('```json', '').replace('```', '').strip()
         extracted_claims = json.loads(clean_json)
@@ -71,6 +74,7 @@ async def execute_claim_modeling_node(acquired_data: dict) -> dict:
         "_meta": {
             "processed_posts_count": len(posts_to_process),
             "total_claims_extracted": len(claims),
+            "token_usage": claim_tokens,
             "note": "LLM processed all posts in batch to extract claims without arbitrary top-N filtering."
         },
         "claims": claims

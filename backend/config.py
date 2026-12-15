@@ -1,11 +1,15 @@
 import os
+from pathlib import Path
 from pydantic_settings import BaseSettings
 from pydantic import field_validator
 from dotenv import load_dotenv
 
-# Load .env from cwd or backend directory
-load_dotenv(".env", override=True)
-load_dotenv("backend/.env", override=True)
+BACKEND_DIR = Path(__file__).resolve().parent
+ROOT_DIR = BACKEND_DIR.parent
+
+# Load root .env first, then backend/.env (so backend/.env overrides if both exist)
+load_dotenv(ROOT_DIR / ".env", override=True)
+load_dotenv(BACKEND_DIR / ".env", override=True)
 
 class Settings(BaseSettings):
     APP_NAME: str = "Community Intelligence Platform"

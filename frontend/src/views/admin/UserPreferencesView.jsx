@@ -6,12 +6,21 @@ const OutputViewer = ({ chatId, messageId, dataKey, fallbackContent, defaultText
   
   useEffect(() => {
     if (chatId && messageId) {
+      const controller = new AbortController();
+      let didTimeout = false;
+      const timeoutId = setTimeout(() => {
+        didTimeout = true;
+        controller.abort();
+      }, 10000);
+
       const token = localStorage.getItem('auth_token');
       const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
       
-      fetch(`${API_BASE}/chats/${chatId}/messages/${messageId}/payload`, { headers })
+      fetch(`${API_BASE}/chats/${chatId}/messages/${messageId}/payload`, { headers, signal: controller.signal })
         .then(r => {
-          if (!r.ok) throw new Error('Network response was not ok');
+          if (!r.ok) {
+            throw new Error(r.status === 404 ? 'Payload not found (404)' : `HTTP ${r.status}`);
+          }
           return r.json();
         })
         .then(json => {
@@ -22,10 +31,22 @@ const OutputViewer = ({ chatId, messageId, dataKey, fallbackContent, defaultText
           }
         })
         .catch(err => {
+          if (err.name === 'AbortError' && !didTimeout) return;
           console.error("Failed to load payload:", err);
-          // Fallback to legacy content
-          handleLegacyContent(fallbackContent, defaultText, setText);
+          if (fallbackContent) {
+            handleLegacyContent(fallbackContent, defaultText, setText);
+          } else {
+            setText(didTimeout ? 'Timed out loading payload (10s).' : `${err.message}. ${defaultText}`);
+          }
+        })
+        .finally(() => {
+          clearTimeout(timeoutId);
         });
+
+      return () => {
+        clearTimeout(timeoutId);
+        controller.abort();
+      };
     } else {
       handleLegacyContent(fallbackContent, defaultText, setText);
     }

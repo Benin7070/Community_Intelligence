@@ -13,7 +13,12 @@ def get_r2_client():
         endpoint_url=settings.R2_ENDPOINT_URL,
         aws_access_key_id=settings.R2_ACCESS_KEY_ID,
         aws_secret_access_key=settings.R2_SECRET_ACCESS_KEY,
-        config=Config(signature_version='s3v4')
+        config=Config(
+            signature_version='s3v4',
+            connect_timeout=5,
+            read_timeout=10,
+            retries={'max_attempts': 1}
+        )
     )
 
 def upload_text_to_r2(text: str, prefix: str = "chats") -> str:

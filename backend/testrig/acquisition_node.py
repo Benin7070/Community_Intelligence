@@ -9,6 +9,7 @@ async def execute_acquisition_node(query: str, active_sources: list[str]) -> dic
     results = {}
     
     # 1. AI MULTI-QUERY FORMULATION
+    acq_tokens = 0
     try:
         provider = LLMProvider()
         prompt = (
@@ -18,8 +19,8 @@ async def execute_acquisition_node(query: str, active_sources: list[str]) -> dic
             f"3. A 4-keyword query focused on errors, bugs, or production usage.\n"
             f"Output ONLY the 3 queries separated by the pipe character '|' and nothing else."
         )
-        llm_resp = await provider.generate_completion(prompt)
-        optimized_queries = [q.strip().replace('"', '') for q in llm_resp.split('|') if q.strip()][:3]
+        llm_resp, acq_tokens = await provider.generate_completion_with_usage(prompt)
+        optimized_queries = [q.strip().replace('"', '') for q in (llm_resp or '').split('|') if q.strip()][:3]
         if not optimized_queries:
             optimized_queries = [query]
     except Exception:
@@ -28,6 +29,7 @@ async def execute_acquisition_node(query: str, active_sources: list[str]) -> dic
     results["_meta"] = {
         "original_query": query,
         "ai_generated_queries": optimized_queries,
+        "token_usage": acq_tokens,
         "note": "AI Multi-Query Engine: Firing multiple tailored queries to guarantee lexical hits."
     }
 

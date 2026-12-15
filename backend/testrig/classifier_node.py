@@ -4,6 +4,7 @@ from pipeline.classifier import classifier
 async def execute_classifier_node(query: str) -> dict:
     """Execute the heuristic classifier logic for the Test Rig."""
     result = classifier.classify(query)
+    result["token_usage"] = 0
     
     # HYBRID APPROACH: If confidence is low, ask the LLM for a second opinion
     if result["confidence"] < 0.99:
@@ -15,7 +16,8 @@ async def execute_classifier_node(query: str) -> dict:
             f"Reply ONLY with 'CI_SYSTEM' or 'NORMAL_LLM'."
         )
         
-        llm_decision = await provider.generate_completion(prompt)
+        llm_decision, tokens = await provider.generate_completion_with_usage(prompt)
+        result["token_usage"] = tokens
         if llm_decision:
             llm_decision = llm_decision.strip().upper()
             if llm_decision in ["CI_SYSTEM", "NORMAL_LLM"]:

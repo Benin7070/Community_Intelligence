@@ -1,20 +1,22 @@
 import os
 import json
-from openai import OpenAI
+from openai import AsyncOpenAI
 from typing import List, Dict, Any
-
-# Ensure OpenAI API key is set
-client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
+from config import settings
 
 async def execute_synthesis_node(claims_data: Dict[str, Any]) -> Dict[str, Any]:
     """
     Takes the JSON output from M2 (Claim Modeling), containing an array of claims.
     Uses an LLM to cluster (deduplicate) semantically identical claims into distinct arguments/solutions.
     """
+    api_key = os.getenv("OPENAI_API_KEY", settings.OPENAI_API_KEY)
+    if not api_key:
+        return {"error": "OPENAI_API_KEY is not configured.", "_meta": {"token_usage": 0}, "clusters": []}
+    client = AsyncOpenAI(api_key=api_key)
     
     claims = claims_data.get("claims", [])
     if not claims:
-        return {"error": "No claims provided to synthesize.", "clusters": []}
+        return {"error": "No claims provided to synthesize.", "_meta": {"token_usage": 0}, "clusters": []}
 
     # Prepare a highly compressed list of claims to send to the LLM to save tokens
     compressed_claims = []
@@ -54,7 +56,7 @@ async def execute_synthesis_node(claims_data: Dict[str, Any]) -> Dict[str, Any]:
     """
 
     try:
-        response = client.chat.completions.create(
+        response = await client.chat.completions.create(
             model="gpt-4o-mini",
             messages=[
                 {"role": "system", "content": "You output only valid JSON."},
@@ -66,11 +68,17 @@ async def execute_synthesis_node(claims_data: Dict[str, Any]) -> Dict[str, Any]:
         
         result_content = response.choices[0].message.content
         result_json = json.loads(result_content)
+        tokens = 0
+        if getattr(response, "usage", None):
+            tokens = response.usage.total_tokens or (
+                (response.usage.prompt_tokens or 0) + (response.usage.completion_tokens or 0)
+            )
         
         # Add metadata
         result_json["_meta"] = {
             "total_input_claims": len(claims),
             "total_distinct_clusters": len(result_json.get("clusters", [])),
+            "token_usage": int(tokens),
             "note": "M3 clustered the raw claims into distinct, deduplicated arguments."
         }
         
@@ -78,4 +86,4 @@ async def execute_synthesis_node(claims_data: Dict[str, Any]) -> Dict[str, Any]:
         
     except Exception as e:
         print(f"Error in M3 Synthesis: {e}")
-        return {"error": str(e), "clusters": []}
+        return {"error": str(e), "_meta": {"token_usage": 0}, "clusters": []}

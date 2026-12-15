@@ -11,6 +11,7 @@ class ClassifyResponse(BaseModel):
     confidence: float
     probabilities: dict
     prediction_raw: str
+    token_usage: int = 0
 
 class DeployRequest(BaseModel):
     routingRule: dict = None
