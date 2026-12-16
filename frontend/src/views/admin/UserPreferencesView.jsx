@@ -4,383 +4,661 @@ import remarkGfm from 'remark-gfm';
 import { API_BASE } from '../../config';
 import { useTheme } from '../../context/ThemeContext';
 import Icon from '../../components/common/Icon';
+import ConflictsCalibrationPanel from '../../components/common/ConflictsCalibrationPanel';
+import ProvenanceGraphCanvas from '../../components/common/ProvenanceGraphCanvas';
 
-function PayloadText({ chatId, messageId, dataKey, fallbackContent, defaultText }) {
-  const [text, setText] = useState('Loading…');
+function formatTimestamp(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 
-  useEffect(() => {
-    const loadLegacy = (content) => {
-      if (!content) {
-        setText(defaultText);
-        return;
-      }
-      if (content.startsWith('http') && content.includes('X-Amz-Signature')) {
-        fetch(content)
-          .then((r) => r.text())
-          .then(setText)
-          .catch(() => setText('Failed to load saved response from storage.'));
-      } else {
-        setText(content);
-      }
-    };
+function formatSec(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  return `${(n / 1000).toFixed(2)} s`;
+}
 
-    if (chatId && messageId) {
-      const controller = new AbortController();
-      let didTimeout = false;
-      const timeoutId = setTimeout(() => {
-        didTimeout = true;
-        controller.abort();
-      }, 10000);
+function formatTokens(n) {
+  const num = Number(n || 0);
+  if (!num) return '0';
+  return num.toLocaleString();
+}
 
-      const token = localStorage.getItem('auth_token');
-      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+function modelFamilyLabel(fam) {
+  if (fam === 'gpt-4o') return 'GPT-4o';
+  if (fam === 'claude-3.5-sonnet') return 'Claude 3.5 Sonnet';
+  if (fam === 'gemini-1.5-pro') return 'Gemini 1.5 Pro';
+  return 'Other baseline';
+}
 
-      fetch(`${API_BASE}/chats/${chatId}/messages/${messageId}/payload`, {
-        headers,
-        signal: controller.signal,
-      })
-        .then((r) => {
-          if (!r.ok) {
-            throw new Error(r.status === 404 ? 'Payload not found (404)' : `HTTP ${r.status}`);
-          }
-          return r.json();
-        })
-        .then((json) => {
-          if (json && json[dataKey]) {
-            setText(
-              typeof json[dataKey] === 'string'
-                ? json[dataKey]
-                : JSON.stringify(json[dataKey], null, 2)
-            );
-          } else {
-            loadLegacy(fallbackContent);
-          }
-        })
-        .catch((err) => {
-          if (err.name === 'AbortError' && !didTimeout) return;
-          if (fallbackContent) {
-            loadLegacy(fallbackContent);
-          } else {
-            setText(
-              didTimeout
-                ? 'Timed out loading saved response (10s).'
-                : `${err.message}. ${defaultText}`
-            );
-          }
-        })
-        .finally(() => clearTimeout(timeoutId));
-
-      return () => {
-        clearTimeout(timeoutId);
-        controller.abort();
-      };
-    }
-
-    loadLegacy(fallbackContent);
-    return undefined;
-  }, [chatId, messageId, dataKey, fallbackContent, defaultText]);
-
-  return (
-    <div className="prose">
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
-    </div>
-  );
+function prefMeta(pref) {
+  if (pref === 'ci_pipeline') return { text: 'Community Intelligence', short: 'B', cls: 'b', won: true };
+  if (pref === 'competitor' || pref === 'chatgpt') return { text: 'Baseline', short: 'A', cls: '', won: true };
+  if (pref === 'tie') return { text: 'Equal', short: '=', cls: 'tie', won: false };
+  return { text: 'Unvoted', short: '—', cls: 'tie', won: false };
 }
 
 export default function UserPreferencesView() {
   const { showToast } = useTheme();
-  const [preferences, setPreferences] = useState([]);
+  const [records, setRecords] = useState([]);
+  const [kpis, setKpis] = useState(null);
+  const [pagination, setPagination] = useState({ page: 1, page_size: 25, total: 0, total_pages: 1 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [searchTerm, setSearchTerm] = useState('');
+
+  // Filters pushed to SQL warehouse
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [modelFilter, setModelFilter] = useState('');
   const [prefFilter, setPrefFilter] = useState('');
   const [lockFilter, setLockFilter] = useState('');
+  const [deletedFilter, setDeletedFilter] = useState('');
+  const [page, setPage] = useState(1);
+
+  // Tabbed detail modal state
   const [selectedItem, setSelectedItem] = useState(null);
+  const [detailTab, setDetailTab] = useState('comparison');
+  const [payloadData, setPayloadData] = useState(null);
+  const [payloadLoading, setPayloadLoading] = useState(false);
+  const [payloadError, setPayloadError] = useState(null);
+  const [payloadRetryTick, setPayloadRetryTick] = useState(0);
   const inspectRef = useRef(null);
 
-  const fetchPreferences = useCallback(async () => {
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(searchInput);
+      setPage(1);
+    }, 180);
+    return () => clearTimeout(t);
+  }, [searchInput]);
+
+  const fetchWarehouseRecords = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
+      const params = new URLSearchParams({
+        page: String(page),
+        page_size: '25',
+      });
+      if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim());
+      if (modelFilter) params.set('model_family', modelFilter);
+      if (prefFilter) params.set('preferred_outcome', prefFilter);
+      if (lockFilter) params.set('is_locked', lockFilter);
+      if (deletedFilter) params.set('session_state', deletedFilter);
+
       const token = localStorage.getItem('auth_token');
-      const res = await fetch(`${API_BASE}/feedback/preferences`, {
+      const res = await fetch(`${API_BASE}/analytics/chat-records?${params.toString()}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
 
       if (!res.ok) {
-        throw new Error(`Failed to load preferences (HTTP ${res.status}).`);
+        throw new Error(`Failed to load chat records (HTTP ${res.status}).`);
       }
 
       const data = await res.json();
-      setPreferences(data);
+      setKpis(data.kpis || null);
+      setRecords(data.records || []);
+      setPagination(data.pagination || { page: 1, page_size: 25, total: 0, total_pages: 1 });
     } catch (err) {
-      setError(err.message || 'Error loading preference records.');
+      setError(err.message || 'Error loading chat records.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [page, debouncedSearch, modelFilter, prefFilter, lockFilter, deletedFilter]);
 
   useEffect(() => {
-    fetchPreferences();
-  }, [fetchPreferences]);
+    fetchWarehouseRecords();
+  }, [fetchWarehouseRecords]);
 
   useEffect(() => {
     const dlg = inspectRef.current;
     if (!dlg) return;
-    if (selectedItem && !dlg.open) dlg.showModal();
-    else if (!selectedItem && dlg.open) dlg.close();
+    if (selectedItem && !dlg.open) {
+      setDetailTab('comparison');
+      dlg.showModal();
+    } else if (!selectedItem && dlg.open) {
+      dlg.close();
+    }
   }, [selectedItem]);
 
-  const totalCount = preferences.length;
-  const ciWins = preferences.filter((p) => p.preferred_model === 'ci_pipeline').length;
-  const compWins = preferences.filter(
-    (p) => p.preferred_model === 'competitor' || p.preferred_model === 'chatgpt'
-  ).length;
-  const ties = preferences.filter((p) => p.preferred_model === 'tie').length;
-  const lockedCount = preferences.filter((p) => p.is_locked).length;
-  const openCount = totalCount - lockedCount;
+  useEffect(() => {
+    if (!selectedItem) {
+      setPayloadData(null);
+      setPayloadError(null);
+      setPayloadLoading(false);
+      return undefined;
+    }
 
-  const ciPct = totalCount > 0 ? Math.round((ciWins / totalCount) * 100) : 0;
+    if (!selectedItem.chat_id || !selectedItem.message_id || !selectedItem.has_payload) {
+      setPayloadData(null);
+      setPayloadLoading(false);
+      return undefined;
+    }
 
-  const avgCiSec =
-    totalCount > 0
-      ? (
-          preferences.reduce((acc, p) => acc + (Number(p.ci_latency_ms) || 0), 0) /
-          totalCount /
-          1000
-        ).toFixed(1)
-      : '—';
-  const avgCompSec =
-    totalCount > 0
-      ? (
-          preferences.reduce((acc, p) => acc + (Number(p.competitor_latency_ms) || 0), 0) /
-          totalCount /
-          1000
-        ).toFixed(1)
-      : '—';
+    const controller = new AbortController();
+    let didTimeout = false;
+    const timeoutId = setTimeout(() => {
+      didTimeout = true;
+      controller.abort();
+    }, 10000);
 
-  const chatIdCounts = preferences.reduce((acc, p) => {
-    if (p.chat_id) acc[p.chat_id] = (acc[p.chat_id] || 0) + 1;
-    return acc;
-  }, {});
+    setPayloadLoading(true);
+    setPayloadError(null);
+    setPayloadData(null);
 
-  const filteredPreferences = preferences.filter((item) => {
-    const q = searchTerm.trim().toLowerCase();
-    const matchesSearch =
-      !q ||
-      (item.query || '').toLowerCase().includes(q) ||
-      (item.user_email || '').toLowerCase().includes(q) ||
-      (item.chat_id || '').toLowerCase().includes(q) ||
-      (item.message_id || '').toLowerCase().includes(q);
+    const token = localStorage.getItem('auth_token');
+    fetch(
+      `${API_BASE}/chats/${selectedItem.chat_id}/messages/${selectedItem.message_id}/payload`,
+      {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        signal: controller.signal,
+      }
+    )
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error(
+            res.status === 404
+              ? 'Full JSON payload not found in object storage (404).'
+              : `HTTP ${res.status}`
+          );
+        }
+        return res.json();
+      })
+      .then((json) => {
+        setPayloadData(json);
+        setPayloadError(null);
+      })
+      .catch((err) => {
+        if (err.name === 'AbortError' && !didTimeout) return;
+        setPayloadError(didTimeout ? 'Timed out loading saved payload (10s).' : err.message);
+      })
+      .finally(() => {
+        clearTimeout(timeoutId);
+        setPayloadLoading(false);
+      });
 
-    const compStr = (item.competitor_model || '').toLowerCase();
-    const matchesModel =
-      !modelFilter ||
-      (modelFilter === 'gpt-4o' && (compStr.includes('gpt-4o') || compStr.includes('openai'))) ||
-      (modelFilter === 'claude-3.5-sonnet' && compStr.includes('claude')) ||
-      (modelFilter === 'gemini-1.5-pro' && compStr.includes('gemini'));
+    return () => {
+      clearTimeout(timeoutId);
+      controller.abort();
+    };
+  }, [selectedItem, payloadRetryTick]);
 
-    const matchesPref =
-      !prefFilter ||
-      (prefFilter === 'ci' && item.preferred_model === 'ci_pipeline') ||
-      (prefFilter === 'base' &&
-        (item.preferred_model === 'competitor' || item.preferred_model === 'chatgpt')) ||
-      (prefFilter === 'tie' && item.preferred_model === 'tie');
+  const totalCount = kpis?.total_turns ?? 0;
+  const votedTotal = kpis?.voted_turns ?? 0;
+  const ciWins = kpis?.ci_wins ?? 0;
+  const compWins = kpis?.baseline_wins ?? 0;
+  const ties = kpis?.ties ?? 0;
+  const unvotedCount = kpis?.unvoted_turns ?? 0;
+  const lockedCount = kpis?.locked_turns ?? 0;
+  const deletedByUserCount = kpis?.deleted_turns ?? 0;
+  const ciPct = kpis?.ci_win_rate_pct ?? 0;
+  const avgCiMs = kpis?.avg_ci_latency_ms ?? 0;
+  const avgCompMs = kpis?.avg_comp_latency_ms ?? 0;
+  const totalCiTokens = kpis?.total_ci_tokens ?? 0;
+  const totalCompTokens = kpis?.total_comp_tokens ?? 0;
+  const modelBreakdown = kpis?.by_model || [];
 
-    const matchesLock =
-      !lockFilter ||
-      (lockFilter === '1' && item.is_locked) ||
-      (lockFilter === '0' && !item.is_locked);
+  const speedDeltaMs = avgCiMs && avgCompMs ? avgCiMs - avgCompMs : null;
 
-    return matchesSearch && matchesModel && matchesPref && matchesLock;
-  });
+  const activeFilterTags = [];
+  if (debouncedSearch.trim()) {
+    activeFilterTags.push({
+      key: 'search',
+      label: `Search: "${debouncedSearch.trim()}"`,
+      clear: () => { setSearchInput(''); setDebouncedSearch(''); setPage(1); },
+    });
+  }
+  if (modelFilter) {
+    activeFilterTags.push({
+      key: 'model',
+      label: `Model: ${modelFamilyLabel(modelFilter)}`,
+      clear: () => { setModelFilter(''); setPage(1); },
+    });
+  }
+  if (prefFilter) {
+    const pLabel =
+      prefFilter === 'ci'
+        ? 'Community Intelligence'
+        : prefFilter === 'base'
+          ? 'Baseline'
+          : prefFilter === 'tie'
+            ? 'Equal'
+            : 'Unvoted';
+    activeFilterTags.push({
+      key: 'pref',
+      label: `Vote: ${pLabel}`,
+      clear: () => { setPrefFilter(''); setPage(1); },
+    });
+  }
+  if (lockFilter) {
+    activeFilterTags.push({
+      key: 'lock',
+      label: `Choice: ${lockFilter === '1' ? 'Locked' : 'Open'}`,
+      clear: () => { setLockFilter(''); setPage(1); },
+    });
+  }
+  if (deletedFilter) {
+    activeFilterTags.push({
+      key: 'del',
+      label: `Session: ${deletedFilter === 'deleted' ? 'Deleted by user' : 'Active'}`,
+      clear: () => { setDeletedFilter(''); setPage(1); },
+    });
+  }
 
-  const prefLabel = (pref) => {
-    if (pref === 'ci_pipeline') return { text: 'Community Intelligence', cls: 'b' };
-    if (pref === 'tie') return { text: 'Equal', cls: 'tie' };
-    return { text: 'Baseline', cls: '' };
+  const clearAllFilters = () => {
+    setSearchInput('');
+    setDebouncedSearch('');
+    setModelFilter('');
+    setPrefFilter('');
+    setLockFilter('');
+    setDeletedFilter('');
+    setPage(1);
   };
 
+  const baselineText =
+    payloadData?.chatgpt_response ||
+    selectedItem?.competitor_response ||
+    'Baseline model response unavailable for this record.';
+  const ciText =
+    payloadData?.detailed_synthesis ||
+    payloadData?.headline_answer ||
+    selectedItem?.ci_response ||
+    'Community Intelligence synthesis unavailable for this record.';
+
+  const sourcesEntries = Object.entries(payloadData?.sources_summary || {});
+  const routing = payloadData?.routing || {};
+
   return (
-    <section className="view view-wide" aria-label="Preferences">
+    <section className="view view-wide" aria-label="Chat records">
       {error && (
         <div className="banner-err" style={{ marginBottom: '20px' }} role="alert">
           <div>
-            <div className="t-sub">Could not load evaluations</div>
+            <div className="t-sub">Could not load chat records</div>
             <p className="t-small" style={{ marginTop: '4px' }}>{error}</p>
           </div>
-          <button type="button" className="btn btn-sm btn-danger" onClick={fetchPreferences}>
+          <button type="button" className="btn btn-sm btn-danger" onClick={fetchWarehouseRecords}>
             Retry
           </button>
         </div>
       )}
 
       <div className="paper">
-        <div className="findings">
+        {/* Top Highlighted Headline */}
+        <div className="sheet-pad">
           <p className="summary">
-            Of <b>{totalCount} recorded {totalCount === 1 ? 'choice' : 'choices'}</b>, Community
-            Intelligence won <b>{ciWins}</b> ({ciPct}%). The baseline won {compWins} and {ties}{' '}
-            {ties === 1 ? 'was a tie' : 'were ties'}.
+            <b>{totalCount} chat {totalCount === 1 ? 'record' : 'records'}</b> indexed across sessions:{' '}
+            {votedTotal > 0 ? (
+              <>
+                Community Intelligence won <b>{ciWins}</b> ({ciPct}% of voted turns) vs. Baseline{' '}
+                {compWins}.
+              </>
+            ) : (
+              'no votes recorded yet.'
+            )}{' '}
+            {deletedByUserCount > 0
+              ? `${deletedByUserCount} ${deletedByUserCount === 1 ? 'turn is' : 'turns are'} marked deleted by user.`
+              : 'All tracked sessions are currently active.'}
           </p>
+        </div>
 
-          <div>
+        {/* 3-Column Ruled Warehouse KPI Band */}
+        <div className="kpi-band">
+          <div className="kpi-col">
+            <span className="kpi-label">Preference verdict</span>
+            <div className="kpi-num">
+              <b>{ciPct}%</b> <span className="t-small t-muted" style={{ fontWeight: 500 }}>CI win rate</span>
+            </div>
             <div
               className="split"
               role="img"
               aria-label={`${ciWins} for Community Intelligence, ${compWins} for baseline, ${ties} ties`}
             >
-              <i className="s-b" style={{ flex: ciWins || (totalCount ? 0 : 1) }} />
-              <i style={{ flex: compWins || (totalCount ? 0 : 1) }} />
-              <i className="s-tie" style={{ flex: ties || (totalCount ? 0 : 1) }} />
+              <i className="s-b" style={{ flex: ciWins || (votedTotal ? 0 : 1) }} />
+              <i style={{ flex: compWins || (votedTotal ? 0 : 1) }} />
+              <i className="s-tie" style={{ flex: ties || (votedTotal ? 0 : 1) }} />
             </div>
-            <div className="split-key">
-              <span className="k-b">Community Intelligence {ciWins}</span>
-              <span>Baseline {compWins}</span>
-              <span className="k-tie">Equal {ties}</span>
+            <div className="split-key" style={{ marginTop: '4px' }}>
+              <span className="k-b">CI {ciWins}</span>
+              <span>Base {compWins}</span>
+              <span className="k-tie">Tie {ties} · Unvoted {unvotedCount}</span>
             </div>
-            <p className="t-small t-muted" style={{ marginTop: '12px' }}>
-              Community Intelligence averaged {avgCiSec} s per answer, the baseline {avgCompSec} s.
-              {' '}{openCount} of {totalCount} evaluations are still open.
+          </div>
+
+          <div className="kpi-col">
+            <span className="kpi-label">Time taken &amp; tokens</span>
+            <div className="kpi-pair">
+              <div className="kpi-num">
+                <b>{formatSec(avgCiMs)}</b> <span className="t-xs t-muted">CI avg</span>
+              </div>
+              <span className="t-small t-muted">vs {formatSec(avgCompMs)} base</span>
+            </div>
+            <p className="kpi-sub">
+              {speedDeltaMs !== null ? (
+                <>
+                  Mean speed difference:{' '}
+                  <span className={`delta-pill ${speedDeltaMs <= 0 ? 'is-faster' : 'is-slower'}`}>
+                    {speedDeltaMs > 0 ? `+${(speedDeltaMs / 1000).toFixed(2)} s` : `${(speedDeltaMs / 1000).toFixed(2)} s`}
+                  </span>
+                </>
+              ) : (
+                'Timing comparison updates once queries record both latencies.'
+              )}
+              <br />
+              Recorded tokens: <b className="code">{formatTokens(totalCiTokens)}</b> CI /{' '}
+              <span className="code">{formatTokens(totalCompTokens)}</span> base
+            </p>
+          </div>
+
+          <div className="kpi-col">
+            <span className="kpi-label">Calibration &amp; session hygiene</span>
+            <div className="kpi-pair">
+              <div className="kpi-num">
+                <b>{kpis?.avg_confidence_pct != null ? `${kpis.avg_confidence_pct}%` : '—'}</b>{' '}
+                <span className="t-xs t-muted">mean confidence</span>
+              </div>
+            </div>
+            <p className="kpi-sub">
+              <b>{lockedCount}</b> of {totalCount} turns locked ·{' '}
+              <b>{deletedByUserCount}</b> deleted by users ·{' '}
+              <b>{kpis?.abstentions ?? 0}</b> abstentions triggered
             </p>
           </div>
         </div>
 
-        <div className="toolbar">
-          <div className="search">
-            <Icon name="search" />
-            <input
-              type="search"
-              className="input input-sm"
-              placeholder="Search prompt, user, or session"
-              aria-label="Search evaluations"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-            />
+        {/* Compact Per-Model Benchmark Matrix */}
+        {modelBreakdown.length > 0 && (
+          <div className="model-matrix">
+            <div className="model-matrix-head">
+              <span className="t-xs" style={{ fontWeight: 700, color: 'var(--ink-2)' }}>
+                Model benchmark rollup (from warehouse aggregates)
+              </span>
+              <span className="t-xs t-dim">Pre-aggregated by model family</span>
+            </div>
+            <div className="table-wrap">
+              <table className="tbl">
+                <thead>
+                  <tr>
+                    <th>Baseline model compared</th>
+                    <th className="num">Turns</th>
+                    <th className="num">Voted</th>
+                    <th className="num">CI win rate</th>
+                    <th className="num">Avg speed (CI / base)</th>
+                    <th className="num">Tokens (CI / base)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {modelBreakdown.map((m) => (
+                    <tr key={m.model_family}>
+                      <td><b>{modelFamilyLabel(m.model_family)}</b></td>
+                      <td className="num code">{m.total_turns}</td>
+                      <td className="num code">{m.voted_turns}</td>
+                      <td className="num">
+                        <span className="tag tag-mark">{m.ci_win_rate_pct}%</span>
+                      </td>
+                      <td className="num code">
+                        {formatSec(m.avg_ci_latency_ms)} / {formatSec(m.avg_comp_latency_ms)}
+                      </td>
+                      <td className="num code">
+                        {formatTokens(m.total_ci_tokens)} / {formatTokens(m.total_comp_tokens)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* Explained Filter Dropdowns */}
+        <div className="filter-bar">
+          <div className="filter-grid">
+            <div className="filter-field">
+              <label htmlFor="cr-search">Search records</label>
+              <div className="search">
+                <Icon name="search" />
+                <input
+                  id="cr-search"
+                  type="search"
+                  className="input input-sm"
+                  placeholder="Prompt, email, or ID"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                />
+              </div>
+              <span className="filter-help">Matches question wording, user email, or chat ID.</span>
+            </div>
+
+            <div className="filter-field">
+              <label htmlFor="cr-model">Baseline model</label>
+              <select
+                id="cr-model"
+                className="select select-sm"
+                value={modelFilter}
+                onChange={(e) => { setModelFilter(e.target.value); setPage(1); }}
+              >
+                <option value="">All baseline models</option>
+                <option value="gpt-4o">GPT-4o / OpenAI</option>
+                <option value="claude-3.5-sonnet">Claude 3.5 Sonnet</option>
+                <option value="gemini-1.5-pro">Gemini 1.5 Pro</option>
+              </select>
+              <span className="filter-help">Isolate runs against one baseline provider.</span>
+            </div>
+
+            <div className="filter-field">
+              <label htmlFor="cr-pref">Preference outcome</label>
+              <select
+                id="cr-pref"
+                className="select select-sm"
+                value={prefFilter}
+                onChange={(e) => { setPrefFilter(e.target.value); setPage(1); }}
+              >
+                <option value="">All outcomes</option>
+                <option value="ci">Community Intelligence won ({ciWins})</option>
+                <option value="base">Baseline won ({compWins})</option>
+                <option value="tie">Equal / Tie ({ties})</option>
+                <option value="none">Unvoted turns ({unvotedCount})</option>
+              </select>
+              <span className="filter-help">Filter by user verdict or turns left unvoted.</span>
+            </div>
+
+            <div className="filter-field">
+              <label htmlFor="cr-lock">Choice lock status</label>
+              <select
+                id="cr-lock"
+                className="select select-sm"
+                value={lockFilter}
+                onChange={(e) => { setLockFilter(e.target.value); setPage(1); }}
+              >
+                <option value="">Locked and open ({totalCount})</option>
+                <option value="1">Locked only ({lockedCount})</option>
+                <option value="0">Open / unlocked ({Math.max(0, totalCount - lockedCount)})</option>
+              </select>
+              <span className="filter-help">Distinguish finalized votes from pending choices.</span>
+            </div>
+
+            <div className="filter-field">
+              <label htmlFor="cr-session">User session state</label>
+              <select
+                id="cr-session"
+                className="select select-sm"
+                value={deletedFilter}
+                onChange={(e) => { setDeletedFilter(e.target.value); setPage(1); }}
+              >
+                <option value="">Active &amp; deleted ({totalCount})</option>
+                <option value="active">Active sessions ({kpis?.active_turns ?? Math.max(0, totalCount - deletedByUserCount)})</option>
+                <option value="deleted">Deleted by user ({deletedByUserCount})</option>
+              </select>
+              <span className="filter-help">Track sessions removed from a user&apos;s own sidebar.</span>
+            </div>
           </div>
 
-          <select
-            className="select select-sm"
-            style={{ width: 'auto' }}
-            aria-label="Baseline model"
-            value={modelFilter}
-            onChange={(e) => setModelFilter(e.target.value)}
-          >
-            <option value="">Any baseline model</option>
-            <option value="gpt-4o">GPT-4o</option>
-            <option value="claude-3.5-sonnet">Claude 3.5 Sonnet</option>
-            <option value="gemini-1.5-pro">Gemini 1.5 Pro</option>
-          </select>
+          <div className="filter-status">
+            <div className="row-wrap">
+              <span>
+                Showing <b>{records.length}</b> on page {pagination.page} ({pagination.total} matching{' '}
+                of {totalCount} total)
+              </span>
+              {activeFilterTags.map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  className="tag tag-mark"
+                  style={{ border: 0 }}
+                  onClick={t.clear}
+                  title="Remove filter"
+                >
+                  {t.label} ×
+                </button>
+              ))}
+            </div>
 
-          <select
-            className="select select-sm"
-            style={{ width: 'auto' }}
-            aria-label="Preference"
-            value={prefFilter}
-            onChange={(e) => setPrefFilter(e.target.value)}
-          >
-            <option value="">Any preference</option>
-            <option value="ci">Community Intelligence</option>
-            <option value="base">Baseline</option>
-            <option value="tie">Equal</option>
-          </select>
-
-          <select
-            className="select select-sm"
-            style={{ width: 'auto' }}
-            aria-label="Status"
-            value={lockFilter}
-            onChange={(e) => setLockFilter(e.target.value)}
-          >
-            <option value="">Locked and open</option>
-            <option value="1">Locked</option>
-            <option value="0">Open</option>
-          </select>
-
-          <span className="grow" />
-
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => {
-              fetchPreferences();
-              showToast('Evaluations refreshed');
-            }}
-            disabled={loading}
-          >
-            <Icon name="refresh" />
-            <span>{loading ? 'Loading…' : 'Refresh'}</span>
-          </button>
+            <div className="row-wrap">
+              {activeFilterTags.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-quiet"
+                  onClick={clearAllFilters}
+                >
+                  Clear filters
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  fetchWarehouseRecords();
+                  showToast('Chat records refreshed');
+                }}
+                disabled={loading}
+              >
+                <Icon name="refresh" />
+                <span>{loading ? 'Loading…' : 'Refresh'}</span>
+              </button>
+            </div>
+          </div>
         </div>
 
+        {/* Highlighted Chat Records Table */}
         <div className="table-wrap">
           <table className="tbl">
             <thead>
               <tr>
-                <th>Question</th>
-                <th>Baseline model</th>
-                <th className="num">Time (CI / baseline)</th>
-                <th>Preferred</th>
-                <th>Status</th>
+                <th>Question &amp; session context</th>
+                <th>Model compared</th>
+                <th className="num">Time &amp; speed delta</th>
+                <th>Preferred outcome</th>
+                <th>Choice &amp; session</th>
                 <th className="num"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody>
-              {filteredPreferences.length === 0 ? (
+              {records.length === 0 ? (
                 <tr className="tbl-empty">
                   <td colSpan={6}>
                     {loading
-                      ? 'Loading preference records…'
-                      : 'No evaluations match these filters. Clear a filter to see more.'}
+                      ? 'Loading warehouse chat records…'
+                      : 'No chat records match these filters. Clear one or more filters above.'}
                   </td>
                 </tr>
               ) : (
-                filteredPreferences.map((item, idx) => {
-                  const p = prefLabel(item.preferred_model);
-                  const isFollowUp = (chatIdCounts[item.chat_id] || 0) > 1;
-                  const ciSec = item.ci_latency_ms ? `${(item.ci_latency_ms / 1000).toFixed(2)} s` : '—';
-                  const compSec = item.competitor_latency_ms
-                    ? `${(item.competitor_latency_ms / 1000).toFixed(2)} s`
-                    : '—';
+                records.map((item, idx) => {
+                  const p = prefMeta(item.preferred_model);
+                  const isMultiTurn = (item.session_turn_count || 1) > 1;
+                  const deltaMs =
+                    item.ci_latency_ms > 0 && item.competitor_latency_ms > 0
+                      ? item.latency_delta_ms
+                      : null;
+                  const totalTok = (item.ci_token_usage || 0) + (item.competitor_token_usage || 0);
 
                   return (
-                    <tr key={item.feedback_id || idx}>
+                    <tr key={item.turn_sk || item.feedback_id || idx}>
                       <td>
                         <div className="q-cell">
                           <b title={item.query}>{item.query || 'Untitled prompt'}</b>
-                          <small>
+                          <small className="row-subline">
                             <span>{item.user_email}</span>
                             {item.chat_id && (
                               <span className="code">
                                 {item.chat_id.slice(0, 8)} / {(item.message_id || 'msg').slice(0, 8)}
                               </span>
                             )}
-                            {isFollowUp && <span className="tag">Follow-up</span>}
+                            {isMultiTurn && (
+                              <span className="tag">
+                                Turn {item.turn_index} of {item.session_turn_count}
+                              </span>
+                            )}
+                            {item.routing_domain && item.routing_domain !== 'General' && (
+                              <span className="tag tag-pen">{item.routing_domain}</span>
+                            )}
+                            {item.confidence_score != null && (
+                              <span className="tag">{Math.round(item.confidence_score * 100)}% conf</span>
+                            )}
                           </small>
                         </div>
                       </td>
-                      <td className="t-small">{item.competitor_model || 'GPT-4o'}</td>
-                      <td className="num t-small code">
-                        {ciSec} / {compSec}
-                      </td>
+
                       <td>
-                        <span className={`pref-cell ${p.cls}`}>
+                        <div className="stack-xs">
+                          <span style={{ fontWeight: 600 }}>{modelFamilyLabel(item.model_family)}</span>
+                          {totalTok > 0 && (
+                            <span className="t-xs t-dim code">{totalTok.toLocaleString()} tok</span>
+                          )}
+                        </div>
+                      </td>
+
+                      <td className="num">
+                        <div className="row-metrics">
+                          <span className="code t-small">
+                            <b>{formatSec(item.ci_latency_ms)}</b> / {formatSec(item.competitor_latency_ms)}
+                          </span>
+                          {deltaMs !== null && (
+                            <span className={`delta-pill ${deltaMs <= 0 ? 'is-faster' : 'is-slower'}`}>
+                              {deltaMs <= 0
+                                ? `${(Math.abs(deltaMs) / 1000).toFixed(2)} s faster`
+                                : `+${(deltaMs / 1000).toFixed(2)} s slower`}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      <td>
+                        <span
+                          className={`pref-cell ${p.cls} ${item.preferred_model === 'ci_pipeline' ? 'tag tag-mark' : ''}`}
+                        >
                           <i />
                           {p.text}
                         </span>
                       </td>
+
                       <td>
-                        <span className={`status ${item.is_locked ? 'status-ok' : 'status-idle'}`}>
-                          {item.is_locked ? 'Locked' : 'Open'}
-                        </span>
+                        <div className="stack-xs">
+                          <span className={`status ${item.is_locked ? 'status-ok' : 'status-idle'}`}>
+                            {item.is_locked ? 'Locked' : 'Open'}
+                          </span>
+                          {item.chat_is_deleted ? (
+                            <span className="status status-err">
+                              Deleted by user
+                            </span>
+                          ) : (
+                            <span className="t-xs t-dim">Session active</span>
+                          )}
+                        </div>
                       </td>
+
                       <td className="num">
                         <button
                           type="button"
                           className="btn btn-sm"
                           onClick={() => setSelectedItem(item)}
                         >
-                          Compare
+                          View details
                         </button>
                       </td>
                     </tr>
@@ -390,13 +668,38 @@ export default function UserPreferencesView() {
             </tbody>
           </table>
         </div>
+
+        {/* Warehouse Pagination Bar */}
+        <div className="pager">
+          <span>
+            Page <b>{pagination.page}</b> of {pagination.total_pages} · {pagination.total} records
+          </span>
+          <div className="row-wrap">
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={pagination.page <= 1 || loading}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              Previous
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={pagination.page >= pagination.total_pages || loading}
+              onClick={() => setPage((p) => Math.min(pagination.total_pages, p + 1))}
+            >
+              Next
+            </button>
+          </div>
+        </div>
       </div>
 
-      {/* Native Compare Outputs Dialog */}
+      {/* Tabbed Detailed View Dialog */}
       <dialog
         ref={inspectRef}
-        className="dlg"
-        aria-labelledby="dlg-pref-title"
+        className="dlg dlg-wide"
+        aria-labelledby="dlg-record-title"
         onCancel={(e) => {
           e.preventDefault();
           setSelectedItem(null);
@@ -407,10 +710,11 @@ export default function UserPreferencesView() {
       >
         <div className="dlg-head">
           <div>
-            <h2 className="t-head" id="dlg-pref-title">Compare outputs</h2>
+            <h2 className="t-head" id="dlg-record-title">Chat message detail</h2>
             <p className="t-small t-muted" style={{ marginTop: '2px' }}>
-              {selectedItem?.chat_id || 'session'} / {selectedItem?.message_id || 'turn'} · asked by{' '}
+              {selectedItem?.chat_id || 'session'} / {selectedItem?.message_id || 'turn'} ·{' '}
               {selectedItem?.user_email}
+              {selectedItem?.chat_is_deleted && ' · Deleted by user'}
             </p>
           </div>
           <button
@@ -423,74 +727,272 @@ export default function UserPreferencesView() {
           </button>
         </div>
 
+        <div className="trace-tabs">
+          <div className="seg" role="tablist" aria-label="Message inspection tabs">
+            {[
+              { id: 'comparison', label: 'Comparison' },
+              { id: 'evidence', label: 'Evidence & claims' },
+              { id: 'provenance', label: 'Provenance & sources' },
+              { id: 'metadata', label: 'Record metadata' },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={detailTab === t.id}
+                aria-pressed={detailTab === t.id}
+                onClick={() => setDetailTab(t.id)}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="row-wrap">
+            {selectedItem?.chat_is_deleted && (
+              <span className="tag tag-red">Deleted by user</span>
+            )}
+            <span className={`status ${selectedItem?.is_locked ? 'status-ok' : 'status-idle'}`}>
+              {selectedItem?.is_locked ? 'Choice locked' : 'Open choice'}
+            </span>
+          </div>
+        </div>
+
         <div className="dlg-body">
           {selectedItem && (
             <>
-              <p className="t-small t-dim" style={{ marginBottom: '4px' }}>Prompt</p>
-              <p
-                className="t-read"
-                style={{ marginBottom: '20px', fontWeight: 500, fontSize: '20px', maxWidth: '58ch' }}
-              >
-                {selectedItem.query}
-              </p>
-
-              <div className="cmp">
-                <section className="paper">
-                  <header className="ans-head">
-                    <span className="badge">A</span>
-                    <span className="ans-name">Baseline</span>
-                    <span className="ans-model">{selectedItem.competitor_model || 'GPT-4o'}</span>
-                    <div className="ans-metrics">
-                      <span>
-                        <Icon name="clock" />
-                        {selectedItem.competitor_latency_ms
-                          ? `${(selectedItem.competitor_latency_ms / 1000).toFixed(2)} s`
-                          : '—'}
-                      </span>
-                    </div>
-                  </header>
-                  <div className="ans-body" style={{ paddingBottom: '18px' }}>
-                    <PayloadText
-                      chatId={selectedItem.chat_id}
-                      messageId={selectedItem.message_id}
-                      dataKey="chatgpt_response"
-                      fallbackContent={selectedItem.competitor_response}
-                      defaultText="Baseline response body unavailable."
-                    />
+              {selectedItem.chat_is_deleted && (
+                <div className="banner-err" style={{ marginBottom: '16px' }}>
+                  <div>
+                    <div className="t-sub">Session deleted by user</div>
+                    <p className="t-small" style={{ marginTop: '2px' }}>
+                      Removed from {selectedItem.deleted_by || selectedItem.user_email}&apos;s sidebar
+                      {selectedItem.deleted_at ? ` at ${formatTimestamp(selectedItem.deleted_at)}` : ''}.
+                      Retained in warehouse records for administrative audit.
+                    </p>
                   </div>
-                </section>
+                </div>
+              )}
 
-                <section className="paper">
-                  <header className="ans-head">
-                    <span className="badge badge-b">B</span>
-                    <span className="ans-name">Community Intelligence</span>
-                    <div className="ans-metrics">
-                      <span>
-                        <Icon name="clock" />
-                        {selectedItem.ci_latency_ms
-                          ? `${(selectedItem.ci_latency_ms / 1000).toFixed(2)} s`
-                          : '—'}
-                      </span>
-                    </div>
-                  </header>
-                  <div className="ans-body" style={{ paddingBottom: '18px' }}>
-                    <PayloadText
-                      chatId={selectedItem.chat_id}
-                      messageId={selectedItem.message_id}
-                      dataKey="detailed_synthesis"
-                      fallbackContent={selectedItem.ci_response}
-                      defaultText="Community Intelligence synthesis unavailable."
-                    />
+              {payloadLoading && (
+                <p className="t-small t-muted" style={{ marginBottom: '12px' }}>
+                  Loading stored payload from object storage…
+                </p>
+              )}
+
+              {payloadError && (
+                <div className="banner-err" style={{ marginBottom: '16px' }}>
+                  <div>
+                    <div className="t-sub">Payload note</div>
+                    <p className="t-small" style={{ marginTop: '2px' }}>{payloadError}</p>
                   </div>
-                </section>
-              </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    onClick={() => setPayloadRetryTick((t) => t + 1)}
+                  >
+                    Retry load
+                  </button>
+                </div>
+              )}
 
-              <div className="verdict" style={{ marginTop: '20px' }}>
-                <b>Preferred:</b> {prefLabel(selectedItem.preferred_model).text}
-                <span className={`status ${selectedItem.is_locked ? 'status-ok' : 'status-idle'}`}>
-                  {selectedItem.is_locked ? 'Locked' : 'Not locked yet'}
-                </span>
-              </div>
+              {detailTab === 'comparison' && (
+                <div className="stack-lg">
+                  <div>
+                    <p className="t-small t-dim" style={{ marginBottom: '4px' }}>Prompt</p>
+                    <p className="t-read" style={{ fontWeight: 500, fontSize: '20px', maxWidth: '60ch' }}>
+                      {selectedItem.query}
+                    </p>
+                  </div>
+
+                  <div className="cmp">
+                    <section className="paper">
+                      <header className="ans-head">
+                        <span className="badge">A</span>
+                        <span className="ans-name">Baseline</span>
+                        <span className="ans-model">{selectedItem.competitor_model || 'GPT-4o'}</span>
+                        <div className="ans-metrics">
+                          <span>
+                            <Icon name="clock" />
+                            {formatSec(payloadData?.competitor_latency_ms || selectedItem.competitor_latency_ms)}
+                          </span>
+                          {(payloadData?.competitor_token_usage ?? selectedItem.competitor_token_usage ?? 0) > 0 && (
+                            <span>
+                              <Icon name="text" />
+                              {payloadData?.competitor_token_usage ?? selectedItem.competitor_token_usage} tokens
+                            </span>
+                          )}
+                        </div>
+                      </header>
+                      <div className="ans-body" style={{ paddingBottom: '18px' }}>
+                        <div className="prose">
+                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{baselineText}</ReactMarkdown>
+                        </div>
+                      </div>
+                    </section>
+
+                    <section className="paper">
+                      <header className="ans-head">
+                        <span className="badge badge-b">B</span>
+                        <span className="ans-name">Community Intelligence</span>
+                        <div className="ans-metrics">
+                          <span>
+                            <Icon name="clock" />
+                            {formatSec(payloadData?.ci_latency_ms || selectedItem.ci_latency_ms)}
+                          </span>
+                          {(payloadData?.ci_token_usage ?? selectedItem.ci_token_usage ?? 0) > 0 && (
+                            <span>
+                              <Icon name="text" />
+                              {payloadData?.ci_token_usage ?? selectedItem.ci_token_usage} tokens
+                            </span>
+                          )}
+                        </div>
+                      </header>
+                      {payloadData?.headline_answer && (
+                        <div className="ans-gist">
+                          <p className="lbl">Community consensus</p>
+                          <p>{payloadData.headline_answer}</p>
+                        </div>
+                      )}
+                      <div className="ans-body" style={{ paddingBottom: '18px' }}>
+                        <div className="prose">
+                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{ciText}</ReactMarkdown>
+                        </div>
+                      </div>
+                    </section>
+                  </div>
+
+                  <div className="verdict">
+                    <b>Recorded outcome:</b> {prefMeta(selectedItem.preferred_model).text}
+                    <span className={`status ${selectedItem.is_locked ? 'status-ok' : 'status-idle'}`}>
+                      {selectedItem.is_locked ? 'Locked' : 'Open / not locked'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {detailTab === 'evidence' && (
+                payloadData ? (
+                  <ConflictsCalibrationPanel data={payloadData} />
+                ) : (
+                  <div className="paper paper-flat sheet-pad">
+                    <p className="t-small t-muted">
+                      {payloadLoading
+                        ? 'Loading evidence clusters and claim relationships…'
+                        : 'Full claim & evidence clusters require an object-storage payload (R2) on this message.'}
+                    </p>
+                  </div>
+                )
+              )}
+
+              {detailTab === 'provenance' && (
+                <div className="trace-panel">
+                  <ProvenanceGraphCanvas
+                    graphData={payloadData?.provenance_graph || null}
+                    compact
+                    emptyText={
+                      payloadLoading
+                        ? 'Loading provenance graph…'
+                        : 'No provenance graph stored for this message.'
+                    }
+                  />
+
+                  <div className="trace-routing">
+                    <div className="row-wrap">
+                      {(routing.intent || selectedItem.routing_intent) && (
+                        <span className="tag tag-mark">
+                          Intent: {routing.intent || selectedItem.routing_intent}
+                        </span>
+                      )}
+                      {(routing.domain || selectedItem.routing_domain) && (
+                        <span className="tag tag-pen">
+                          {routing.domain || selectedItem.routing_domain}
+                        </span>
+                      )}
+                      {routing.confidence != null && (
+                        <span className="tag">
+                          Router confidence: {Math.round(Number(routing.confidence) * 100)}%
+                        </span>
+                      )}
+                    </div>
+                    {routing.rationale && <p className="t-small">{routing.rationale}</p>}
+                  </div>
+
+                  {sourcesEntries.length > 0 && (
+                    <div className="paper paper-flat">
+                      <div className="table-wrap">
+                        <table className="tbl">
+                          <thead>
+                            <tr>
+                              <th>Platform</th>
+                              <th className="num">Threads retrieved</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {sourcesEntries.map(([plat, count]) => (
+                              <tr key={plat}>
+                                <td><b>{plat}</b></td>
+                                <td className="num code">{count}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {detailTab === 'metadata' && (
+                <div className="paper paper-flat">
+                  <div className="table-wrap">
+                    <table className="tbl">
+                      <tbody>
+                        <tr><th>Chat ID</th><td className="code">{selectedItem.chat_id}</td></tr>
+                        <tr><th>Message ID</th><td className="code">{selectedItem.message_id}</td></tr>
+                        <tr><th>Warehouse Turn Key</th><td className="code">{selectedItem.turn_sk || '—'}</td></tr>
+                        <tr><th>Record / Feedback ID</th><td className="code">{selectedItem.feedback_id}</td></tr>
+                        <tr><th>User email</th><td>{selectedItem.user_email}</td></tr>
+                        <tr><th>Timestamp</th><td className="code">{selectedItem.time_str || '—'}</td></tr>
+                        <tr><th>Baseline model</th><td>{selectedItem.competitor_model || '—'} ({selectedItem.model_family})</td></tr>
+                        <tr><th>Preferred outcome</th><td>{prefMeta(selectedItem.preferred_model).text}</td></tr>
+                        <tr><th>Lock status</th><td>{selectedItem.is_locked ? 'Locked' : 'Open'}</td></tr>
+                        <tr>
+                          <th>Session status</th>
+                          <td>
+                            {selectedItem.chat_is_deleted
+                              ? `Deleted by ${selectedItem.deleted_by || 'user'} (${formatTimestamp(selectedItem.deleted_at)})`
+                              : 'Active'}
+                          </td>
+                        </tr>
+                        <tr>
+                          <th>Latencies (CI / baseline)</th>
+                          <td className="code">
+                            {payloadData?.ci_latency_ms || selectedItem.ci_latency_ms || 0} ms /{' '}
+                            {payloadData?.competitor_latency_ms || selectedItem.competitor_latency_ms || 0} ms
+                          </td>
+                        </tr>
+                        <tr>
+                          <th>Token usage (CI / baseline)</th>
+                          <td className="code">
+                            {payloadData?.ci_token_usage ?? selectedItem.ci_token_usage ?? 0} /{' '}
+                            {payloadData?.competitor_token_usage ?? selectedItem.competitor_token_usage ?? 0}
+                          </td>
+                        </tr>
+                        <tr>
+                          <th>Confidence / claims / sources</th>
+                          <td className="code">
+                            {selectedItem.confidence_score != null
+                              ? `${Math.round(selectedItem.confidence_score * 100)}%`
+                              : '—'}{' '}
+                            / {selectedItem.claims_count ?? 0} claims / {selectedItem.sources_total ?? 0} sources
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </>
           )}
         </div>

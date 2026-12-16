@@ -11,16 +11,24 @@ from api.routers import (
     chat_router,
     testrig_router
 )
-from database import engine, Base
+from database import engine, Base, SessionLocal, ensure_soft_delete_columns
 from models.user import User
 from models.preference import ModelPreference
 from models.chat import Chat, ChatMessage
+from models.warehouse import DimUser, DimModel, DimChat, DimDate, FactChatTurn, AggDailyModelKpi
+from services.warehouse import backfill_warehouse_if_empty
 from activity import tracker
 
 # Initialize database tables with resilient fallback
 try:
     Base.metadata.create_all(bind=engine)
-    print("[Database] PostgreSQL tables verified/created successfully.")
+    ensure_soft_delete_columns()
+    db_boot = SessionLocal()
+    try:
+        backfill_warehouse_if_empty(db_boot)
+    finally:
+        db_boot.close()
+    print("[Database] PostgreSQL tables & warehouse verified/created successfully.")
 except Exception as db_err:
     print(f"[Database Warning] Table initialization deferred (database connection pending): {db_err}")
 

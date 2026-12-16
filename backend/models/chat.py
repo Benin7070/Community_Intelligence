@@ -11,6 +11,9 @@ class Chat(Base):
     title = Column(String, nullable=False) # e.g. "New Chat" or first 5 words of query
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     created_at = Column(DateTime, default=datetime.utcnow)
+    is_deleted = Column(Boolean, default=False, nullable=False, server_default="false")
+    deleted_at = Column(DateTime, nullable=True)
+    deleted_by = Column(String, nullable=True)
 
     # Relationship to messages
     messages = relationship("ChatMessage", back_populates="chat", cascade="all, delete-orphan")

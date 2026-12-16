@@ -30,8 +30,8 @@ const VIEW_MAP = {
     sub: 'Manage member roles, account suspension, and maintenance bypass permissions.',
   },
   'admin-preferences': {
-    title: 'Preferences',
-    sub: 'Recorded comparisons between baseline models and Community Intelligence.',
+    title: 'Chat records',
+    sub: 'All recorded chat sessions, user preferences, user-deleted chats, and full message inspection.',
   },
   'admin-audit': {
     title: 'Audit log',

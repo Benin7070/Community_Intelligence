@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from models.user import User, RoleEnum, SiteSettings
+from services.warehouse import sync_user_dimension
 from security import (
     create_access_token, 
     ACCESS_TOKEN_EXPIRE_MINUTES,
@@ -164,6 +165,13 @@ def register(request: RegisterRequest, db: Session = Depends(get_db)):
     user.hashed_password = get_password_hash(request.password)
     user.otp = None
     user.otp_expiry = None
+    sync_user_dimension(
+        db,
+        user.email,
+        role=user.role.value if hasattr(user.role, "value") else user.role,
+        is_suspended=bool(user.is_suspended),
+        is_account_deleted=False,
+    )
     db.commit()
     db.refresh(user)
 
@@ -523,6 +531,13 @@ def create_user(
     hashed = get_password_hash(request.password) if request.password else None
     user = User(email=norm_email, role=request.role, hashed_password=hashed)
     db.add(user)
+    sync_user_dimension(
+        db,
+        norm_email,
+        role=request.role.value if hasattr(request.role, "value") else request.role,
+        is_suspended=False,
+        is_account_deleted=False,
+    )
     db.commit()
     db.refresh(user)
     return {
@@ -547,7 +562,16 @@ def delete_user(
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    user_email = user.email
+    user_role = user.role.value if hasattr(user.role, "value") else user.role
     db.delete(user)
+    sync_user_dimension(
+        db,
+        user_email,
+        role=user_role,
+        is_suspended=False,
+        is_account_deleted=True,
+    )
     db.commit()
     return {"message": "User deleted successfully", "id": user_id}
 
@@ -568,6 +592,13 @@ def update_user_role(
         raise HTTPException(status_code=400, detail="Cannot change your own admin role")
         
     user.role = request.role
+    sync_user_dimension(
+        db,
+        user.email,
+        role=request.role.value if hasattr(request.role, "value") else request.role,
+        is_suspended=bool(user.is_suspended),
+        is_account_deleted=False,
+    )
     db.commit()
     db.refresh(user)
     return {
@@ -610,6 +641,13 @@ def suspend_user(
         raise HTTPException(status_code=400, detail="Cannot suspend yourself")
         
     user.is_suspended = bool(request.is_suspended)
+    sync_user_dimension(
+        db,
+        user.email,
+        role=user.role.value if hasattr(user.role, "value") else user.role,
+        is_suspended=bool(user.is_suspended),
+        is_account_deleted=False,
+    )
     db.commit()
     db.refresh(user)
     return {

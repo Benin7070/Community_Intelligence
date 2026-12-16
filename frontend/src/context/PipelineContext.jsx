@@ -353,7 +353,34 @@ export function PipelineProvider({ children }) {
   const startNewChat = useCallback(() => {
     setActiveChatId(`chat_${Math.random().toString(36).substring(2, 10)}`);
     setChatMessages([]);
+    setCurrentData(null);
   }, []);
+
+  const deleteChat = useCallback(async (chatId) => {
+    if (!chatId) return { ok: false, error: 'Missing session ID.' };
+    try {
+      const token = localStorage.getItem('auth_token');
+      const res = await fetch(`${API_BASE}/chats/${chatId}`, {
+        method: 'DELETE',
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (!res.ok && res.status !== 404) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `Failed to delete session (HTTP ${res.status}).`);
+      }
+
+      setHistoryList((prev) => prev.filter((c) => c.id !== chatId));
+      if (chatId === activeChatId) {
+        setActiveChatId(`chat_${Math.random().toString(36).substring(2, 10)}`);
+        setChatMessages([]);
+        setCurrentData(null);
+      }
+      return { ok: true };
+    } catch (err) {
+      console.error('[Pipeline] Delete chat failed:', err);
+      return { ok: false, error: err.message };
+    }
+  }, [activeChatId]);
 
   const value = {
     ...wsState,
@@ -370,6 +397,7 @@ export function PipelineProvider({ children }) {
     submitFeedback,
     lockPreference,
     startNewChat,
+    deleteChat,
     loadChat,
     fetchChats
   };

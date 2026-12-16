@@ -20,6 +20,8 @@ class ModelPreference(Base):
     competitor_latency_ms = Column(Integer, default=0)
     ci_latency_ms = Column(Integer, default=0)
     is_locked = Column(Boolean, default=True, nullable=False)
+    session_deleted = Column(Boolean, default=False, nullable=False, server_default="false")
+    session_deleted_at = Column(DateTime, nullable=True)
     comment = Column(String, nullable=True)
     cluster_id = Column(String, nullable=True)
     timestamp = Column(Integer, default=lambda: int(time.time()), nullable=False)
@@ -41,6 +43,8 @@ class ModelPreference(Base):
             "competitor_latency_ms": self.competitor_latency_ms or 0,
             "ci_latency_ms": self.ci_latency_ms or 0,
             "is_locked": self.is_locked,
+            "session_deleted": bool(self.session_deleted),
+            "session_deleted_at": self.session_deleted_at.isoformat() if self.session_deleted_at else None,
             "comment": self.comment or "",
             "cluster_id": self.cluster_id or "",
             "timestamp": self.timestamp,

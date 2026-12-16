@@ -20,6 +20,13 @@ from models.user import User, SiteSettings
 from models.chat import Chat, ChatMessage
 from datetime import datetime
 from storage.r2 import upload_text_to_r2, get_presigned_url
+from services.warehouse import (
+    extract_turn_scalars,
+    sync_query_turn,
+    sync_feedback_vote,
+    query_chat_records_and_kpis,
+    rebuild_warehouse,
+)
 import json
 
 router = APIRouter()
@@ -54,6 +61,8 @@ async def run_query(
 
         # 0. Ensure Chat exists and save User Message
         chat = db.query(Chat).filter(Chat.id == chat_id).first()
+        if chat and chat.is_deleted:
+            raise HTTPException(status_code=400, detail="This chat session was deleted by the user.")
         if not chat:
             chat = Chat(id=chat_id, user_email=current_user.email, title=request.query[:50] + "...")
             db.add(chat)
@@ -149,15 +158,29 @@ async def run_query(
                 + int(m6_data.get("ci_token_usage", 0) or 0)
             )
             
+            ci_only_latency_ms = round((time.time() - ci_start) * 1000)
+
             # Generate Competitor Baseline
             from llm.provider import LLMProvider
             provider = LLMProvider()
+            comp_start = time.time()
             try:
                 competitor_prompt = f"Please provide a comprehensive technical answer to this query: {request.query}"
                 chatgpt_response, competitor_tokens = await provider.generate_completion_with_usage(competitor_prompt, model_preference=competitor_model)
             except Exception as e:
                 chatgpt_response = f"Competitor Baseline failed: {str(e)}"
                 competitor_tokens = 0
+            competitor_latency_ms = round((time.time() - comp_start) * 1000)
+
+            real_sources_count = sum(
+                len((v or {}).get("data", {}).get("items", []))
+                for k, v in (m1_data or {}).items()
+                if not str(k).startswith("_") and isinstance(v, dict)
+            )
+            real_claims_count = len((m2_data or {}).get("claims", []))
+            real_conf_pct = (m5_data or {}).get("bayesian_confidence")
+            real_conf_score = (float(real_conf_pct) / 100.0) if real_conf_pct is not None else None
+            real_abstain = (m5_data or {}).get("guard_action") == "HALT_PIPELINE"
                 
         elif pipeline_mode == "mock":
             # --- MOCK COMMUNITY INTELLIGENCE PIPELINE ---
@@ -214,8 +237,11 @@ async def run_query(
             
             await manager.broadcast({"module": "Standard LLM Generation", "status": "completed", "details": {"headline": "Standard LLM Response ready.", "token_usage": std_tokens}})
 
-        ci_latency_ms = round((time.time() - ci_start) * 1000)
-        
+        if pipeline_mode == "real":
+            ci_latency_ms = ci_only_latency_ms
+        else:
+            ci_latency_ms = round((time.time() - ci_start) * 1000)
+
         if pipeline_mode == "mock":
             # final_response is already a QueryResponse from synthesis_engine
             final_response.ci_latency_ms = ci_latency_ms
@@ -231,6 +257,7 @@ async def run_query(
                 chatgpt_response=chatgpt_response if 'chatgpt_response' in locals() else None,
                 confidence_explanation=confidence_explanation,
                 ci_latency_ms=ci_latency_ms,
+                competitor_latency_ms=competitor_latency_ms if 'competitor_latency_ms' in locals() else 0,
                 ci_token_usage=ci_token_usage if 'ci_token_usage' in locals() else 0,
                 competitor_token_usage=competitor_tokens if 'competitor_tokens' in locals() else 0,
                 competitor_model=competitor_model,
@@ -266,7 +293,30 @@ async def run_query(
         )
         db.add(assistant_msg)
         db.commit()
-        
+
+        scalars = extract_turn_scalars(final_response)
+        if pipeline_mode == "real":
+            if scalars.get("confidence_score") is None and 'real_conf_score' in locals():
+                scalars["confidence_score"] = real_conf_score
+            if scalars.get("claims_count", 0) == 0 and 'real_claims_count' in locals():
+                scalars["claims_count"] = real_claims_count
+            if scalars.get("sources_total", 0) == 0 and 'real_sources_count' in locals():
+                scalars["sources_total"] = real_sources_count
+            if 'real_abstain' in locals():
+                scalars["abstention_triggered"] = real_abstain
+
+        sync_query_turn(
+            db,
+            chat_id=chat_id,
+            message_id=message_id,
+            user_email=current_user.email,
+            query=request.query,
+            competitor_model=competitor_model,
+            pipeline_mode=pipeline_mode,
+            scalars=scalars,
+            r2_payload_uri=r2_uri,
+        )
+
         return final_response
     except Exception as e:
         await manager.broadcast({
@@ -331,6 +381,22 @@ async def submit_feedback(
         db.commit()
         db.refresh(new_record)
 
+    sync_feedback_vote(
+        db,
+        chat_id=chat_id,
+        message_id=message_id,
+        feedback_id=fb_id,
+        user_email=current_user.email,
+        query=feedback.query,
+        preferred_model=feedback.preferred_model,
+        competitor_model=feedback.competitor_model,
+        competitor_latency_ms=int(feedback.competitor_latency_ms or 0),
+        ci_latency_ms=int(feedback.ci_latency_ms or 0),
+        is_locked=bool(feedback.is_locked),
+        competitor_response=feedback.competitor_response or "",
+        ci_response=feedback.ci_response or "",
+    )
+
     total_count = db.query(ModelPreference).count()
     
     # Broadcast to telemetry clients
@@ -364,21 +430,124 @@ async def get_user_preferences(
     current_user: User = Depends(get_current_admin),
     db: Session = Depends(get_db)
 ):
-    """Retrieve all user model preferences and follow-up chains from Supabase PostgreSQL (Admin Only)."""
-    db_prefs = db.query(ModelPreference).order_by(ModelPreference.id.desc()).all()
-    
-    # Removed demo seeding logic to prevent confusion with duplicate dummy records
+    """Retrieve all chat records (preferences + unvoted turns + user-deleted status) for Admin Chat Records."""
+    chats = db.query(Chat).all()
+    chat_map = {c.id: c for c in chats}
 
+    all_msgs = db.query(ChatMessage).order_by(ChatMessage.created_at.asc()).all()
+    turns_by_key = {}
+    for m in all_msgs:
+        base_id = m.id[:-2] if (m.id.endswith("_u") or m.id.endswith("_a")) else m.id
+        key = (m.chat_id, base_id)
+        entry = turns_by_key.setdefault(key, {"user": None, "assistant": None})
+        if m.role == "user":
+            entry["user"] = m
+        elif m.role == "assistant":
+            entry["assistant"] = m
+
+    db_prefs = db.query(ModelPreference).order_by(ModelPreference.id.desc()).all()
+    seen_keys = set()
     results = []
+
     for p in db_prefs:
+        seen_keys.add((p.chat_id, p.message_id))
+        chat_rec = chat_map.get(p.chat_id)
+        turn = turns_by_key.get((p.chat_id, p.message_id), {})
+        a_msg = turn.get("assistant")
+
         p_dict = p.to_dict()
-        if p_dict.get('competitor_response', '').startswith('r2://'):
-            p_dict['competitor_response'] = get_presigned_url(p_dict['competitor_response'])
-        if p_dict.get('ci_response', '').startswith('r2://'):
-            p_dict['ci_response'] = get_presigned_url(p_dict['ci_response'])
+        if p_dict.get("competitor_response", "").startswith("r2://"):
+            p_dict["competitor_response"] = get_presigned_url(p_dict["competitor_response"])
+        if p_dict.get("ci_response", "").startswith("r2://"):
+            p_dict["ci_response"] = get_presigned_url(p_dict["ci_response"])
+
+        is_del = bool(p.session_deleted or (chat_rec and chat_rec.is_deleted))
+        del_at = (
+            chat_rec.deleted_at.isoformat()
+            if (chat_rec and chat_rec.deleted_at)
+            else p_dict.get("session_deleted_at")
+        )
+        p_dict["chat_is_deleted"] = is_del
+        p_dict["deleted_at"] = del_at
+        p_dict["deleted_by"] = chat_rec.deleted_by if (chat_rec and chat_rec.deleted_by) else (p.user_email if is_del else None)
+        p_dict["has_payload"] = bool(a_msg and a_msg.r2_url)
+        p_dict["record_source"] = "evaluated"
         results.append(p_dict)
-        
+
+    for (c_id, base_id), turn in turns_by_key.items():
+        if (c_id, base_id) in seen_keys:
+            continue
+        chat_rec = chat_map.get(c_id)
+        u_msg = turn.get("user")
+        a_msg = turn.get("assistant")
+        if not u_msg and not a_msg:
+            continue
+        created_dt = (a_msg.created_at if a_msg else None) or (u_msg.created_at if u_msg else None)
+        ts = int(created_dt.timestamp()) if created_dt else 0
+        results.append({
+            "feedback_id": f"session_{c_id}_{base_id}",
+            "chat_id": c_id,
+            "message_id": base_id,
+            "user_email": chat_rec.user_email if chat_rec else "unknown",
+            "query": (u_msg.preview_text if u_msg else None) or (chat_rec.title if chat_rec else "Untitled prompt"),
+            "feedback_type": "unvoted",
+            "preferred_model": None,
+            "competitor_model": (a_msg.competitor_model if a_msg else None) or "OpenAI (GPT-4o-mini)",
+            "competitor_response": "",
+            "ci_response": (a_msg.preview_text if a_msg else "") or "",
+            "competitor_latency_ms": 0,
+            "ci_latency_ms": 0,
+            "is_locked": False,
+            "session_deleted": bool(chat_rec and chat_rec.is_deleted),
+            "chat_is_deleted": bool(chat_rec and chat_rec.is_deleted),
+            "deleted_at": chat_rec.deleted_at.isoformat() if (chat_rec and chat_rec.deleted_at) else None,
+            "deleted_by": chat_rec.deleted_by if (chat_rec and chat_rec.deleted_by) else None,
+            "has_payload": bool(a_msg and a_msg.r2_url),
+            "record_source": "session_only",
+            "comment": "",
+            "cluster_id": "",
+            "timestamp": ts,
+            "time_str": created_dt.strftime("%Y-%m-%d %H:%M UTC") if created_dt else "",
+        })
+
+    results.sort(key=lambda r: r.get("timestamp") or 0, reverse=True)
     return results
+
+
+@router.get("/analytics/chat-records")
+async def get_warehouse_chat_records(
+    search: str = "",
+    model_family: str = "",
+    preferred_outcome: str = "",
+    is_locked: str = "",
+    session_state: str = "",
+    page: int = 1,
+    page_size: int = 25,
+    current_user: User = Depends(get_current_admin),
+    db: Session = Depends(get_db)
+):
+    """Fast star-schema warehouse endpoint for Admin Chat Records & KPI rollups."""
+    return query_chat_records_and_kpis(
+        db,
+        search=search,
+        model_family=model_family,
+        preferred_outcome=preferred_outcome,
+        is_locked=is_locked,
+        session_state=session_state,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.post("/analytics/reconcile")
+async def reconcile_warehouse(
+    current_user: User = Depends(get_current_admin),
+    db: Session = Depends(get_db)
+):
+    """Rebuild warehouse facts and rollup buckets from existing OLTP rows."""
+    rebuild_warehouse(db)
+    summary = query_chat_records_and_kpis(db, page=1, page_size=1)
+    return {"status": "reconciled", "kpis": summary["kpis"]}
 
 @router.get("/feedback/stats")
 async def get_feedback_stats(db: Session = Depends(get_db)):

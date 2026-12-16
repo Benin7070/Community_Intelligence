@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { usePipeline } from '../context/PipelineContext';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
 import Icon from './common/Icon';
 import BrandMark from './common/BrandMark';
 
@@ -22,8 +23,31 @@ function formatSessionDate(iso) {
 }
 
 export default function Sidebar({ currentView, setCurrentView, navGroup, setNavGroup, onNavigate }) {
-  const { historyList, loadChat, activeChatId, startNewChat } = usePipeline();
+  const { historyList, loadChat, activeChatId, startNewChat, deleteChat } = usePipeline();
   const { user } = useAuth();
+  const { showToast } = useTheme();
+  const [armedChatId, setArmedChatId] = useState(null);
+
+  useEffect(() => {
+    if (!armedChatId) return undefined;
+    const t = setTimeout(() => setArmedChatId(null), 3000);
+    return () => clearTimeout(t);
+  }, [armedChatId]);
+
+  const handleDeleteClick = async (e, chatId) => {
+    e.stopPropagation();
+    if (armedChatId !== chatId) {
+      setArmedChatId(chatId);
+      return;
+    }
+    setArmedChatId(null);
+    const res = await deleteChat(chatId);
+    if (res.ok) {
+      showToast('Session deleted');
+    } else {
+      showToast(res.error || 'Could not delete session');
+    }
+  };
 
   const selectView = (view, group = navGroup) => {
     setNavGroup(group);
@@ -75,7 +99,7 @@ export default function Sidebar({ currentView, setCurrentView, navGroup, setNavG
             onClick={() => selectView('admin-preferences', 'admin')}
           >
             <Icon name="collate" />
-            <span>Preferences</span>
+            <span>Chat records</span>
           </button>
           <button
             type="button"
@@ -201,22 +225,36 @@ export default function Sidebar({ currentView, setCurrentView, navGroup, setNavG
 
       <div className="sess">
         {historyList && historyList.length > 0 ? (
-          historyList.map((chat) => (
-            <button
-              key={chat.id}
-              type="button"
-              className="sess-item"
-              aria-current={activeChatId === chat.id && currentView === 'dashboard' ? 'true' : undefined}
-              onClick={() => {
-                loadChat(chat.id);
-                selectView('dashboard', 'main');
-              }}
-              title={chat.title}
-            >
-              <span className="sess-t">{chat.title}</span>
-              <span className="sess-d">{formatSessionDate(chat.updated_at || chat.created_at)}</span>
-            </button>
-          ))
+          historyList.map((chat) => {
+            const isArmed = armedChatId === chat.id;
+            const isCurrent = activeChatId === chat.id && currentView === 'dashboard';
+            return (
+              <div key={chat.id} className="sess-row">
+                <button
+                  type="button"
+                  className="sess-item"
+                  aria-current={isCurrent ? 'true' : undefined}
+                  onClick={() => {
+                    loadChat(chat.id);
+                    selectView('dashboard', 'main');
+                  }}
+                  title={chat.title}
+                >
+                  <span className="sess-t">{chat.title}</span>
+                  <span className="sess-d">{formatSessionDate(chat.updated_at || chat.created_at)}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`sess-del ${isArmed ? 'is-armed' : ''}`}
+                  aria-label={isArmed ? `Confirm delete session ${chat.title}` : `Delete session ${chat.title}`}
+                  title={isArmed ? 'Click again to delete session' : 'Delete session'}
+                  onClick={(e) => handleDeleteClick(e, chat.id)}
+                >
+                  {isArmed ? 'Delete?' : <Icon name="trash" />}
+                </button>
+              </div>
+            );
+          })
         ) : (
           <p className="sess-d" style={{ padding: '8px 12px' }}>No saved sessions yet.</p>
         )}

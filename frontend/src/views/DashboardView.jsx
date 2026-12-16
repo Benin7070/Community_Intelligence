@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { usePipeline } from '../context/PipelineContext';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
 import ChatTurnItem from '../components/chat/ChatTurnItem';
 import ChatInputBar from '../components/chat/ChatInputBar';
 import Icon from '../components/common/Icon';
@@ -18,15 +19,43 @@ export default function DashboardView() {
   const [siteSettings, setSiteSettings] = useState(null);
   const messagesEndRef = useRef(null);
 
+  const [armedDeleteChat, setArmedDeleteChat] = useState(false);
+
   const { user } = useAuth();
+  const { showToast } = useTheme();
   const {
     loading,
     chatMessages,
+    historyList,
     activeChatId,
     executePipeline,
     lockPreference,
     startNewChat,
+    deleteChat,
   } = usePipeline();
+
+  useEffect(() => {
+    if (!armedDeleteChat) return undefined;
+    const t = setTimeout(() => setArmedDeleteChat(false), 3000);
+    return () => clearTimeout(t);
+  }, [armedDeleteChat]);
+
+  const isSavedSession = historyList?.some((c) => c.id === activeChatId);
+
+  const handleDeleteCurrentSession = async () => {
+    if (!isSavedSession || loading) return;
+    if (!armedDeleteChat) {
+      setArmedDeleteChat(true);
+      return;
+    }
+    setArmedDeleteChat(false);
+    const res = await deleteChat(activeChatId);
+    if (res.ok) {
+      showToast('Session deleted');
+    } else {
+      showToast(res.error || 'Could not delete session');
+    }
+  };
 
   useEffect(() => {
     const fetchSettings = async () => {
@@ -131,15 +160,29 @@ export default function DashboardView() {
             <p className="t-small t-dim grow">
               Your votes are saved to improve the pipeline.
             </p>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={startNewChat}
-              disabled={loading || chatMessages.length === 0}
-            >
-              <Icon name="plus" />
-              <span>New session</span>
-            </button>
+            <div className="row-wrap">
+              {isSavedSession && (
+                <button
+                  type="button"
+                  className={`btn btn-sm ${armedDeleteChat ? 'btn-danger' : 'btn-quiet'}`}
+                  onClick={handleDeleteCurrentSession}
+                  disabled={loading}
+                  title={armedDeleteChat ? 'Click again to delete this session' : 'Delete current session'}
+                >
+                  <Icon name="trash" />
+                  <span>{armedDeleteChat ? 'Confirm delete?' : 'Delete session'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={startNewChat}
+                disabled={loading || chatMessages.length === 0}
+              >
+                <Icon name="plus" />
+                <span>New session</span>
+              </button>
+            </div>
           </div>
 
           {chatMessages.length === 0 ? (

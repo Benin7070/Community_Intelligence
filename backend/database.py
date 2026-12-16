@@ -55,3 +55,34 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+def ensure_soft_delete_columns():
+    """Idempotently add soft-deletion tracking columns to existing chats/model_preferences tables."""
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(engine)
+    is_sqlite = "sqlite" in DB_URL
+    bool_default = "0" if is_sqlite else "FALSE"
+
+    migrations = {
+        "chats": [
+            ("is_deleted", f"BOOLEAN NOT NULL DEFAULT {bool_default}"),
+            ("deleted_at", "TIMESTAMP NULL"),
+            ("deleted_by", "VARCHAR NULL"),
+        ],
+        "model_preferences": [
+            ("session_deleted", f"BOOLEAN NOT NULL DEFAULT {bool_default}"),
+            ("session_deleted_at", "TIMESTAMP NULL"),
+        ],
+    }
+
+    with engine.begin() as conn:
+        existing_tables = set(inspector.get_table_names())
+        for table_name, cols in migrations.items():
+            if table_name not in existing_tables:
+                continue
+            existing_cols = {c["name"] for c in inspector.get_columns(table_name)}
+            for col_name, col_def in cols:
+                if col_name not in existing_cols:
+                    conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}"))
