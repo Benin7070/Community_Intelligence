@@ -13,6 +13,11 @@ from services.llm_registry import (
     normalize_provider,
     validate_provider,
 )
+from services.pricing import (
+    list_effective_pricing_catalog,
+    lookup_model_rate,
+    save_custom_model_rate,
+)
 from security import (
     create_access_token, 
     ACCESS_TOKEN_EXPIRE_MINUTES,
@@ -38,7 +43,8 @@ from schemas.auth import (
     PasswordResetRequest,
     PasswordResetWithOtpRequest,
     SiteSettingsResponse,
-    SiteSettingsUpdateRequest
+    SiteSettingsUpdateRequest,
+    ModelPricingUpdateRequest,
 )
 
 router = APIRouter()
@@ -780,6 +786,42 @@ async def validate_llm_provider(
     if provider.strip().lower() not in ("openai", "gemini", "anthropic"):
         raise HTTPException(status_code=400, detail=f"Unsupported provider: {provider}")
     return await validate_provider(db, provider, force_refresh=force_refresh)
+
+
+@router.get("/pricing")
+def get_model_pricing(
+    model_id: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_admin),
+):
+    """Return effective built-in + custom model pricing rates (USD per 1M tokens)."""
+    if model_id:
+        rate = lookup_model_rate(model_id, db=db)
+        return {"model_id": model_id, "pricing_available": bool(rate), "rate": rate}
+    return {"rates": list_effective_pricing_catalog(db)}
+
+
+@router.put("/pricing")
+def upsert_model_pricing(
+    request: ModelPricingUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_admin),
+):
+    """Persist custom per-1M USD input/cached/output token rate for a model."""
+    if request.input_per_1m < 0 or request.output_per_1m < 0:
+        raise HTTPException(status_code=400, detail="Token rates cannot be negative.")
+    if request.cached_input_per_1m is not None and request.cached_input_per_1m < 0:
+        raise HTTPException(status_code=400, detail="Cached token rate cannot be negative.")
+    saved = save_custom_model_rate(
+        db,
+        model_id=request.model_id,
+        provider=normalize_provider(request.provider, request.model_id),
+        input_per_1m=request.input_per_1m,
+        cached_input_per_1m=request.cached_input_per_1m,
+        output_per_1m=request.output_per_1m,
+        display_name=request.display_name,
+    )
+    return {"status": "saved", "rate": saved}
 
 @router.post("/password-reset/request-otp")
 async def request_password_reset_otp(

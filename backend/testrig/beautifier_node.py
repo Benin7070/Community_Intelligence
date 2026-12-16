@@ -79,18 +79,44 @@ Return a valid JSON object matching exactly this schema:
 }}
 """
     tokens = 0
+    token_details = {
+        "provider": "none",
+        "model_id": "",
+        "call_count": 0,
+        "usage_available": False,
+        "input_tokens": 0,
+        "cached_tokens": 0,
+        "output_tokens": 0,
+        "reasoning_tokens": 0,
+        "total_tokens": 0,
+    }
     try:
-        resp, tokens = await provider.generate_completion_with_usage(prompt)
+        details = await provider.generate_completion_with_details(prompt)
+        resp = details.get("text")
+        tokens = int(details.get("total_tokens") or 0)
+        token_details = {
+            "provider": details.get("provider", "openai"),
+            "model_id": details.get("model_id", "gpt-4o-mini"),
+            "call_count": int(details.get("call_count") or 0),
+            "usage_available": bool(details.get("usage_available")),
+            "input_tokens": int(details.get("input_tokens") or 0),
+            "cached_tokens": int(details.get("cached_tokens") or 0),
+            "output_tokens": int(details.get("output_tokens") or 0),
+            "reasoning_tokens": int(details.get("reasoning_tokens") or 0),
+            "total_tokens": tokens,
+        }
         if not resp:
             raise ValueError("No LLM response received for synthesis beautification.")
         clean_json = resp.replace('```json', '').replace('```', '').strip()
         data = json.loads(clean_json)
         data["ci_token_usage"] = tokens
+        data["token_details"] = token_details
         return data
     except Exception as e:
         return {
             "headline_answer": "Error generating final response.",
             "detailed_synthesis": f"An error occurred while beautifying the output: {str(e)}",
             "confidence_explanation": "Error",
-            "ci_token_usage": tokens
+            "ci_token_usage": tokens,
+            "token_details": token_details,
         }

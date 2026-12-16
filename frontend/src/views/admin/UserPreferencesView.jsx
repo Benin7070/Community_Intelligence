@@ -6,6 +6,7 @@ import { useTheme } from '../../context/ThemeContext';
 import Icon from '../../components/common/Icon';
 import ConflictsCalibrationPanel from '../../components/common/ConflictsCalibrationPanel';
 import ProvenanceGraphCanvas from '../../components/common/ProvenanceGraphCanvas';
+import TokenBreakdownPanel, { formatUsd } from '../../components/common/TokenBreakdownPanel';
 
 function formatTimestamp(iso) {
   if (!iso) return '—';
@@ -216,6 +217,12 @@ export default function UserPreferencesView() {
   const avgCompMs = kpis?.avg_comp_latency_ms ?? 0;
   const totalCiTokens = kpis?.total_ci_tokens ?? 0;
   const totalCompTokens = kpis?.total_comp_tokens ?? 0;
+  const totalCiIn = kpis?.total_ci_input_tokens ?? 0;
+  const totalCiOut = kpis?.total_ci_output_tokens ?? 0;
+  const totalCompIn = kpis?.total_comp_input_tokens ?? 0;
+  const totalCompOut = kpis?.total_comp_output_tokens ?? 0;
+  const totalCiCostUsd = kpis?.total_ci_cost_usd ?? 0;
+  const totalCompCostUsd = kpis?.total_comp_cost_usd ?? 0;
   const modelBreakdown = kpis?.by_model || [];
 
   const speedDeltaMs = avgCiMs && avgCompMs ? avgCiMs - avgCompMs : null;
@@ -345,7 +352,7 @@ export default function UserPreferencesView() {
           </div>
 
           <div className="kpi-col">
-            <span className="kpi-label">Time taken &amp; tokens</span>
+            <span className="kpi-label">Time, tokens &amp; USD spend</span>
             <div className="kpi-pair">
               <div className="kpi-num">
                 <b>{formatSec(avgCiMs)}</b> <span className="t-xs t-muted">CI avg</span>
@@ -364,8 +371,17 @@ export default function UserPreferencesView() {
                 'Timing comparison updates once queries record both latencies.'
               )}
               <br />
-              Recorded tokens: <b className="code">{formatTokens(totalCiTokens)}</b> CI /{' '}
-              <span className="code">{formatTokens(totalCompTokens)}</span> base
+              Tokens: <b className="code">{formatTokens(totalCiTokens)}</b> CI (
+              <span className="code">{formatTokens(totalCiIn)} in / {formatTokens(totalCiOut)} out</span>) ·{' '}
+              <span className="code">{formatTokens(totalCompTokens)}</span> base (
+              <span className="code">{formatTokens(totalCompIn)} in / {formatTokens(totalCompOut)} out</span>)
+              {(totalCiCostUsd > 0 || totalCompCostUsd > 0) && (
+                <>
+                  <br />
+                  Recorded spend: <b className="code">{formatUsd(totalCiCostUsd)}</b> CI /{' '}
+                  <span className="code">{formatUsd(totalCompCostUsd)}</span> base
+                </>
+              )}
             </p>
           </div>
 
@@ -404,6 +420,7 @@ export default function UserPreferencesView() {
                     <th className="num">CI win rate</th>
                     <th className="num">Avg speed (CI / base)</th>
                     <th className="num">Tokens (CI / base)</th>
+                    <th className="num">Cost (CI / base)</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -420,6 +437,11 @@ export default function UserPreferencesView() {
                       </td>
                       <td className="num code">
                         {formatTokens(m.total_ci_tokens)} / {formatTokens(m.total_comp_tokens)}
+                      </td>
+                      <td className="num code">
+                        {m.total_ci_cost_usd > 0 || m.total_comp_cost_usd > 0
+                          ? `${formatUsd(m.total_ci_cost_usd)} / ${formatUsd(m.total_comp_cost_usd)}`
+                          : '—'}
                       </td>
                     </tr>
                   ))}
@@ -629,7 +651,12 @@ export default function UserPreferencesView() {
                         <div className="stack-xs">
                           <span style={{ fontWeight: 600 }}>{modelFamilyLabel(item.model_family)}</span>
                           {totalTok > 0 && (
-                            <span className="t-xs t-dim code">{totalTok.toLocaleString()} tok</span>
+                            <span className="t-xs t-dim code">
+                              {(item.ci_token_usage || 0).toLocaleString()} / {(item.competitor_token_usage || 0).toLocaleString()} tok
+                              {item.ci_cost_usd != null || item.competitor_cost_usd != null
+                                ? ` · ${formatUsd(item.ci_cost_usd)} / ${formatUsd(item.competitor_cost_usd)}`
+                                : ''}
+                            </span>
                           )}
                         </div>
                       </td>
@@ -752,6 +779,7 @@ export default function UserPreferencesView() {
           <div className="seg" role="tablist" aria-label="Message inspection tabs">
             {[
               { id: 'comparison', label: 'Comparison' },
+              { id: 'tokens', label: 'Tokens & cost' },
               { id: 'evidence', label: 'Evidence & claims' },
               { id: 'provenance', label: 'Provenance & sources' },
               { id: 'metadata', label: 'Record metadata' },
@@ -892,6 +920,21 @@ export default function UserPreferencesView() {
                 </div>
               )}
 
+              {detailTab === 'tokens' && (
+                <TokenBreakdownPanel
+                  tokenBreakdown={payloadData?.token_breakdown || null}
+                  ciTokens={payloadData?.ci_token_usage ?? selectedItem.ci_token_usage}
+                  compTokens={payloadData?.competitor_token_usage ?? selectedItem.competitor_token_usage}
+                  ciInputTokens={selectedItem.ci_input_tokens}
+                  ciOutputTokens={selectedItem.ci_output_tokens}
+                  compInputTokens={selectedItem.competitor_input_tokens}
+                  compOutputTokens={selectedItem.competitor_output_tokens}
+                  ciCostUsd={selectedItem.ci_cost_usd}
+                  compCostUsd={selectedItem.competitor_cost_usd}
+                  compModel={selectedItem.competitor_model}
+                />
+              )}
+
               {detailTab === 'evidence' && (
                 payloadData ? (
                   <ConflictsCalibrationPanel data={payloadData} />
@@ -998,8 +1041,34 @@ export default function UserPreferencesView() {
                           <td className="code">
                             {payloadData?.ci_token_usage ?? selectedItem.ci_token_usage ?? 0} /{' '}
                             {payloadData?.competitor_token_usage ?? selectedItem.competitor_token_usage ?? 0}
+                            {(selectedItem.ci_input_tokens > 0 || selectedItem.competitor_input_tokens > 0) && (
+                              <span className="t-dim">
+                                {' '}({selectedItem.ci_input_tokens} in / {selectedItem.ci_output_tokens} out CI ·{' '}
+                                {selectedItem.competitor_input_tokens} in / {selectedItem.competitor_output_tokens} out base)
+                              </span>
+                            )}
                           </td>
                         </tr>
+                        <tr>
+                          <th>Cost (CI / baseline USD)</th>
+                          <td className="code">
+                            {formatUsd(
+                              payloadData?.token_breakdown?.ci_totals?.total_cost_usd ?? selectedItem.ci_cost_usd,
+                              'Unlisted / not saved'
+                            )}{' '}
+                            /{' '}
+                            {formatUsd(
+                              payloadData?.token_breakdown?.baseline?.cost?.total_cost_usd ?? selectedItem.competitor_cost_usd,
+                              'Unlisted / not saved'
+                            )}
+                          </td>
+                        </tr>
+                        {selectedItem.ci_model_summary && (
+                          <tr>
+                            <th>CI models used</th>
+                            <td className="code">{selectedItem.ci_model_summary}</td>
+                          </tr>
+                        )}
                         <tr>
                           <th>Confidence / claims / sources</th>
                           <td className="code">

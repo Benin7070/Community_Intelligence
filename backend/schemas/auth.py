@@ -87,3 +87,12 @@ class SiteSettingsUpdateRequest(BaseModel):
     competitor_provider: Optional[str] = None
     competitor_model: str
 
+
+class ModelPricingUpdateRequest(BaseModel):
+    model_id: str
+    provider: str = "openai"
+    display_name: Optional[str] = None
+    input_per_1m: float
+    cached_input_per_1m: Optional[float] = None
+    output_per_1m: float
+

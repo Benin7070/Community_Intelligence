@@ -17,24 +17,28 @@ from database import (
     SessionLocal,
     ensure_soft_delete_columns,
     ensure_site_settings_defaults,
+    ensure_token_breakdown_columns,
 )
-from models.user import User, SiteSettings, ProviderModelCache
+from models.user import User, SiteSettings, ProviderModelCache, ModelPricingRate
 from models.preference import ModelPreference
 from models.chat import Chat, ChatMessage
 from models.warehouse import DimUser, DimModel, DimChat, DimDate, FactChatTurn, AggDailyModelKpi
 from services.warehouse import backfill_warehouse_if_empty
 from services.llm_registry import warm_provider_cache
+from services.pricing import warm_pricing_cache
 from activity import tracker
 
 # Initialize database tables with resilient fallback
 try:
     Base.metadata.create_all(bind=engine)
     ensure_soft_delete_columns()
+    ensure_token_breakdown_columns()
     ensure_site_settings_defaults()
     db_boot = SessionLocal()
     try:
         backfill_warehouse_if_empty(db_boot)
         warm_provider_cache(db_boot)
+        warm_pricing_cache(db_boot)
     finally:
         db_boot.close()
     print("[Database] PostgreSQL tables & warehouse verified/created successfully.")

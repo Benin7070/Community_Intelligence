@@ -6,63 +6,26 @@ from models.schemas import (
     ProvenanceGraph, 
     ConflictInference
 )
-from .provider import LLMProvider
+from services.llm_registry import infer_provider_from_model
+from services.pricing import build_token_breakdown, make_token_stage_entry
+from .provider import LLMProvider, resolve_provider_model_id
 
 class SynthesisEngine:
     def __init__(self):
         self.llm = LLMProvider()
-        
-    async def _generate_with_selected_model(self, prompt: str, system_prompt: str, selected_model: str, is_baseline: bool = False) -> str:
-        import os
-        import asyncio
-        from config import settings
-        from llm.provider import resolve_provider_model_id
-        from services.llm_registry import infer_provider_from_model
 
+    async def _generate_with_selected_model(self, prompt: str, system_prompt: str, selected_model: str, is_baseline: bool = False) -> tuple[str | None, dict]:
         provider = infer_provider_from_model(selected_model)
         model_id = resolve_provider_model_id(provider, selected_model, provider)
 
-        # 1. Official APIs honoring selected provider & model
-        if provider == "openai" and os.getenv("OPENAI_API_KEY", settings.OPENAI_API_KEY):
-            try:
-                from openai import AsyncOpenAI
-                client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY", settings.OPENAI_API_KEY))
-                resp = await client.chat.completions.create(
-                    model=model_id,
-                    messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}]
-                )
-                return resp.choices[0].message.content
-            except Exception as e:
-                print(f"[Synthesis] Official OpenAI ({model_id}) failed: {e}")
-
-        elif provider == "anthropic" and os.getenv("ANTHROPIC_API_KEY", settings.ANTHROPIC_API_KEY):
-            try:
-                from anthropic import AsyncAnthropic
-                client = AsyncAnthropic(api_key=os.getenv("ANTHROPIC_API_KEY", settings.ANTHROPIC_API_KEY))
-                resp = await client.messages.create(
-                    model=model_id,
-                    max_tokens=1024,
-                    system=system_prompt,
-                    messages=[{"role": "user", "content": prompt}]
-                )
-                return resp.content[0].text
-            except Exception as e:
-                print(f"[Synthesis] Official Anthropic ({model_id}) failed: {e}")
-
-        elif provider == "gemini" and os.getenv("GEMINI_API_KEY", settings.GEMINI_API_KEY):
-            try:
-                from google import genai
-                from google.genai import types
-                client = genai.Client(api_key=os.getenv("GEMINI_API_KEY", settings.GEMINI_API_KEY))
-                resp = await asyncio.to_thread(
-                    client.models.generate_content,
-                    model=model_id,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(system_instruction=system_prompt),
-                )
-                return resp.text
-            except Exception as e:
-                print(f"[Synthesis] Official Gemini ({model_id}) failed: {e}")
+        details = await self.llm.generate_completion_with_details(
+            prompt,
+            system_prompt=system_prompt,
+            model_preference=model_id,
+            provider_preference=provider,
+        )
+        if details.get("text"):
+            return details["text"], details
 
         # 2. Fallback to G4F
         g4f_model = "gpt-4o-mini"
@@ -70,7 +33,7 @@ class SynthesisEngine:
             g4f_model = "claude-3-sonnet"
         elif "Gemini" in selected_model:
             g4f_model = "gemini-pro"
-            
+
         try:
             from g4f.client import AsyncClient
             g4f_client = AsyncClient()
@@ -82,11 +45,31 @@ class SynthesisEngine:
                 ],
                 web_search=is_baseline
             )
-            return response.choices[0].message.content
+            return response.choices[0].message.content, {
+                "provider": "g4f",
+                "model_id": g4f_model,
+                "call_count": 1,
+                "usage_available": False,
+                "input_tokens": 0,
+                "cached_tokens": 0,
+                "output_tokens": 0,
+                "reasoning_tokens": 0,
+                "total_tokens": 0,
+            }
         except Exception as e:
             print(f"[Synthesis] g4f {g4f_model} failed: {e}")
-            
-        return None
+
+        return None, {
+            "provider": provider,
+            "model_id": model_id,
+            "call_count": 0,
+            "usage_available": False,
+            "input_tokens": 0,
+            "cached_tokens": 0,
+            "output_tokens": 0,
+            "reasoning_tokens": 0,
+            "total_tokens": 0,
+        }
 
     async def synthesize(
         self, 
@@ -122,7 +105,7 @@ class SynthesisEngine:
         system_prompt = "You are an expert software intelligence synthesizer. Answer strictly based on the provided community evidence. Cite specific platforms and evidence."
         
         # Use the selected model for the CI synthesis as well!
-        llm_response = await self._generate_with_selected_model(prompt, system_prompt, competitor_model, is_baseline=False)
+        llm_response, ci_details = await self._generate_with_selected_model(prompt, system_prompt, competitor_model, is_baseline=False)
         
         # If LLM returned text, use it; otherwise, generate high-fidelity extractive synthesis from real items
         if llm_response:
@@ -168,8 +151,8 @@ class SynthesisEngine:
             f"directly with general programming principles and standard documentation advice."
         )
         
-        chatgpt_baseline = await self._generate_with_selected_model(chatgpt_prompt, chatgpt_system, competitor_model, is_baseline=True)
-            
+        chatgpt_baseline, base_details = await self._generate_with_selected_model(chatgpt_prompt, chatgpt_system, competitor_model, is_baseline=True)
+
         competitor_latency_ms = round((time.time() - comp_start) * 1000)
 
         if not chatgpt_baseline:
@@ -182,7 +165,24 @@ class SynthesisEngine:
             )
             if competitor_latency_ms < 50:
                 competitor_latency_ms = 680
-        
+
+        ci_stage_entry = make_token_stage_entry(
+            "synthesis",
+            "Evidence-Grounded Synthesis",
+            source_type="llm" if ci_details.get("call_count") else "fallback",
+            token_details=ci_details,
+        )
+        base_stage_entry = make_token_stage_entry(
+            "baseline",
+            "Competitor Baseline",
+            source_type="llm" if base_details.get("call_count") else "fallback",
+            token_details=base_details,
+        )
+        token_breakdown = build_token_breakdown(
+            baseline_entry=base_stage_entry,
+            ci_stages=[ci_stage_entry],
+        )
+
         return QueryResponse(
             query=query,
             chat_id=chat_id,
@@ -190,6 +190,9 @@ class SynthesisEngine:
             competitor_model=competitor_model,
             competitor_latency_ms=competitor_latency_ms,
             ci_latency_ms=0, # Populated by caller
+            ci_token_usage=token_breakdown["ci_totals"]["total_tokens"],
+            competitor_token_usage=token_breakdown["baseline"]["total_tokens"],
+            token_breakdown=token_breakdown,
             routing=routing,
             headline_answer=headline,
             detailed_synthesis=detailed_synthesis,

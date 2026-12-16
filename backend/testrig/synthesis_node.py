@@ -1,8 +1,8 @@
 import os
 import json
-from openai import AsyncOpenAI
 from typing import List, Dict, Any
 from config import settings
+from llm.provider import LLMProvider
 
 async def execute_synthesis_node(claims_data: Dict[str, Any]) -> Dict[str, Any]:
     """
@@ -10,13 +10,23 @@ async def execute_synthesis_node(claims_data: Dict[str, Any]) -> Dict[str, Any]:
     Uses an LLM to cluster (deduplicate) semantically identical claims into distinct arguments/solutions.
     """
     api_key = os.getenv("OPENAI_API_KEY", settings.OPENAI_API_KEY)
+    empty_details = {
+        "provider": "none",
+        "model_id": "gpt-4o-mini",
+        "call_count": 0,
+        "usage_available": False,
+        "input_tokens": 0,
+        "cached_tokens": 0,
+        "output_tokens": 0,
+        "reasoning_tokens": 0,
+        "total_tokens": 0,
+    }
     if not api_key:
-        return {"error": "OPENAI_API_KEY is not configured.", "_meta": {"token_usage": 0}, "clusters": []}
-    client = AsyncOpenAI(api_key=api_key)
-    
+        return {"error": "OPENAI_API_KEY is not configured.", "_meta": {"token_usage": 0, "token_details": empty_details}, "clusters": []}
+
     claims = claims_data.get("claims", [])
     if not claims:
-        return {"error": "No claims provided to synthesize.", "_meta": {"token_usage": 0}, "clusters": []}
+        return {"error": "No claims provided to synthesize.", "_meta": {"token_usage": 0, "token_details": empty_details}, "clusters": []}
 
     # Prepare a highly compressed list of claims to send to the LLM to save tokens
     compressed_claims = []
@@ -56,34 +66,44 @@ async def execute_synthesis_node(claims_data: Dict[str, Any]) -> Dict[str, Any]:
     """
 
     try:
-        response = await client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=[
-                {"role": "system", "content": "You output only valid JSON."},
-                {"role": "user", "content": prompt}
-            ],
-            response_format={ "type": "json_object" },
-            temperature=0.0
+        provider = LLMProvider()
+        details = await provider.generate_completion_with_details(
+            prompt,
+            system_prompt="You output only valid JSON.",
+            model_preference="gpt-4o-mini",
+            provider_preference="openai",
+            temperature=0.0,
+            json_mode=True,
         )
-        
-        result_content = response.choices[0].message.content
-        result_json = json.loads(result_content)
-        tokens = 0
-        if getattr(response, "usage", None):
-            tokens = response.usage.total_tokens or (
-                (response.usage.prompt_tokens or 0) + (response.usage.completion_tokens or 0)
-            )
-        
+        result_content = details.get("text")
+        if not result_content:
+            raise ValueError("No LLM response received for synthesis clustering.")
+        clean_json = result_content.replace("```json", "").replace("```", "").strip()
+        result_json = json.loads(clean_json)
+        tokens = int(details.get("total_tokens") or 0)
+        token_details = {
+            "provider": details.get("provider", "openai"),
+            "model_id": details.get("model_id", "gpt-4o-mini"),
+            "call_count": int(details.get("call_count") or 0),
+            "usage_available": bool(details.get("usage_available")),
+            "input_tokens": int(details.get("input_tokens") or 0),
+            "cached_tokens": int(details.get("cached_tokens") or 0),
+            "output_tokens": int(details.get("output_tokens") or 0),
+            "reasoning_tokens": int(details.get("reasoning_tokens") or 0),
+            "total_tokens": tokens,
+        }
+
         # Add metadata
         result_json["_meta"] = {
             "total_input_claims": len(claims),
             "total_distinct_clusters": len(result_json.get("clusters", [])),
-            "token_usage": int(tokens),
+            "token_usage": tokens,
+            "token_details": token_details,
             "note": "M3 clustered the raw claims into distinct, deduplicated arguments."
         }
-        
+
         return result_json
-        
+
     except Exception as e:
         print(f"Error in M3 Synthesis: {e}")
-        return {"error": str(e), "_meta": {"token_usage": 0}, "clusters": []}
+        return {"error": str(e), "_meta": {"token_usage": 0, "token_details": empty_details}, "clusters": []}

@@ -57,26 +57,11 @@ def get_db():
         db.close()
 
 
-def ensure_soft_delete_columns():
-    """Idempotently add soft-deletion tracking columns to existing chats/model_preferences tables."""
+def _apply_column_migrations(migrations: dict):
+    """Idempotently add missing columns across existing relational and warehouse tables."""
     from sqlalchemy import inspect, text
 
     inspector = inspect(engine)
-    is_sqlite = "sqlite" in DB_URL
-    bool_default = "0" if is_sqlite else "FALSE"
-
-    migrations = {
-        "chats": [
-            ("is_deleted", f"BOOLEAN NOT NULL DEFAULT {bool_default}"),
-            ("deleted_at", "TIMESTAMP NULL"),
-            ("deleted_by", "VARCHAR NULL"),
-        ],
-        "model_preferences": [
-            ("session_deleted", f"BOOLEAN NOT NULL DEFAULT {bool_default}"),
-            ("session_deleted_at", "TIMESTAMP NULL"),
-        ],
-    }
-
     with engine.begin() as conn:
         existing_tables = set(inspector.get_table_names())
         for table_name, cols in migrations.items():
@@ -86,6 +71,50 @@ def ensure_soft_delete_columns():
             for col_name, col_def in cols:
                 if col_name not in existing_cols:
                     conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}"))
+
+
+def ensure_soft_delete_columns():
+    """Idempotently add soft-deletion tracking columns to existing chats/model_preferences tables."""
+    is_sqlite = "sqlite" in DB_URL
+    bool_default = "0" if is_sqlite else "FALSE"
+
+    _apply_column_migrations({
+        "chats": [
+            ("is_deleted", f"BOOLEAN NOT NULL DEFAULT {bool_default}"),
+            ("deleted_at", "TIMESTAMP NULL"),
+            ("deleted_by", "VARCHAR NULL"),
+        ],
+        "model_preferences": [
+            ("session_deleted", f"BOOLEAN NOT NULL DEFAULT {bool_default}"),
+            ("session_deleted_at", "TIMESTAMP NULL"),
+        ],
+    })
+
+
+def ensure_token_breakdown_columns():
+    """Idempotently add input/output token and USD cost columns to existing warehouse tables."""
+    int_type = "INTEGER" if "sqlite" in DB_URL else "BIGINT"
+    _apply_column_migrations({
+        "fact_chat_turns": [
+            ("ci_input_tokens", "INTEGER NOT NULL DEFAULT 0"),
+            ("ci_output_tokens", "INTEGER NOT NULL DEFAULT 0"),
+            ("competitor_input_tokens", "INTEGER NOT NULL DEFAULT 0"),
+            ("competitor_output_tokens", "INTEGER NOT NULL DEFAULT 0"),
+            ("ci_cost_usd", "DOUBLE PRECISION NULL" if "sqlite" not in DB_URL else "FLOAT NULL"),
+            ("competitor_cost_usd", "DOUBLE PRECISION NULL" if "sqlite" not in DB_URL else "FLOAT NULL"),
+            ("ci_model_summary", "VARCHAR NULL"),
+        ],
+        "agg_daily_model_kpis": [
+            ("sum_ci_input_tokens", f"{int_type} NOT NULL DEFAULT 0"),
+            ("sum_ci_output_tokens", f"{int_type} NOT NULL DEFAULT 0"),
+            ("sum_comp_input_tokens", f"{int_type} NOT NULL DEFAULT 0"),
+            ("sum_comp_output_tokens", f"{int_type} NOT NULL DEFAULT 0"),
+            ("sum_ci_cost_usd", "DOUBLE PRECISION NOT NULL DEFAULT 0.0" if "sqlite" not in DB_URL else "FLOAT NOT NULL DEFAULT 0.0"),
+            ("sum_comp_cost_usd", "DOUBLE PRECISION NOT NULL DEFAULT 0.0" if "sqlite" not in DB_URL else "FLOAT NOT NULL DEFAULT 0.0"),
+            ("count_ci_cost", "INTEGER NOT NULL DEFAULT 0"),
+            ("count_comp_cost", "INTEGER NOT NULL DEFAULT 0"),
+        ],
+    })
 
 
 def ensure_site_settings_defaults():

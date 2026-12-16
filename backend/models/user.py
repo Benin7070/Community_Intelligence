@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime, Enum, Boolean, Text
+from sqlalchemy import Column, Integer, String, DateTime, Enum, Boolean, Text, Float
 import enum
 from database import Base
 from datetime import datetime
@@ -51,3 +51,15 @@ class ProviderModelCache(Base):
     latency_ms = Column(Integer, default=0, nullable=False)
     models_json = Column(Text, default="[]", nullable=False)
     validated_at = Column(DateTime, nullable=True)
+
+
+class ModelPricingRate(Base):
+    __tablename__ = "model_pricing_rates"
+
+    model_key = Column(String, primary_key=True, index=True)
+    provider = Column(String, default="openai", nullable=False)
+    display_name = Column(String, nullable=True)
+    input_per_1m = Column(Float, nullable=False)
+    cached_input_per_1m = Column(Float, nullable=True)
+    output_per_1m = Column(Float, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)

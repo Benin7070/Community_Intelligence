@@ -60,6 +60,12 @@ export default function ControlCenterView() {
   const [providerMap, setProviderMap] = useState({});
   const [validatingProvider, setValidatingProvider] = useState(null);
 
+  // Per-model USD pricing rate inspector/editor
+  const [rateInfo, setRateInfo] = useState(null);
+  const [editingRate, setEditingRate] = useState(false);
+  const [rateDraft, setRateDraft] = useState({ input: '', cached: '', output: '' });
+  const [savingRate, setSavingRate] = useState(false);
+
   const pickBestModelForProvider = useCallback((info, preferredModel) => {
     const models = info?.models || [];
     if (!models.length) return info?.default_model || '';
@@ -155,6 +161,75 @@ export default function ControlCenterView() {
   useEffect(() => {
     loadInitialState();
   }, [loadInitialState]);
+
+  const fetchRateForModel = useCallback(async (modelId) => {
+    if (!modelId) {
+      setRateInfo(null);
+      return;
+    }
+    try {
+      const token = localStorage.getItem('auth_token');
+      const res = await fetch(
+        `${API_BASE}/auth/pricing?model_id=${encodeURIComponent(modelId)}`,
+        { headers: token ? { Authorization: `Bearer ${token}` } : {} }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        setRateInfo(data);
+        setEditingRate(false);
+        setRateDraft({
+          input: data.rate ? String(data.rate.input_per_1m) : '',
+          cached:
+            data.rate && data.rate.cached_input_per_1m != null
+              ? String(data.rate.cached_input_per_1m)
+              : '',
+          output: data.rate ? String(data.rate.output_per_1m) : '',
+        });
+      }
+    } catch {
+      // keep silent if offline
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchRateForModel(draftModel || siteSettings.competitor_model);
+  }, [draftModel, siteSettings.competitor_model, fetchRateForModel]);
+
+  const handleSaveCustomRate = async (e) => {
+    e.preventDefault();
+    const inVal = parseFloat(rateDraft.input);
+    const outVal = parseFloat(rateDraft.output);
+    const cVal = rateDraft.cached.trim() !== '' ? parseFloat(rateDraft.cached) : null;
+    if (Number.isNaN(inVal) || Number.isNaN(outVal) || inVal < 0 || outVal < 0) {
+      showToast('Enter valid non-negative input and output USD rates.');
+      return;
+    }
+    setSavingRate(true);
+    try {
+      const token = localStorage.getItem('auth_token');
+      const res = await fetch(`${API_BASE}/auth/pricing`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          model_id: draftModel || siteSettings.competitor_model,
+          provider: selectedProvider,
+          input_per_1m: inVal,
+          cached_input_per_1m: cVal,
+          output_per_1m: outVal,
+        }),
+      });
+      if (!res.ok) throw new Error('Failed to save model rate.');
+      await fetchRateForModel(draftModel || siteSettings.competitor_model);
+      showToast(`Saved USD rate for ${draftModel || siteSettings.competitor_model}`);
+    } catch (err) {
+      showToast(err.message || 'Could not save rate.');
+    } finally {
+      setSavingRate(false);
+    }
+  };
 
   const handleUpdateSettings = async (updates, feedbackLabel = 'Settings saved') => {
     setSettingsLoading(true);
@@ -380,6 +455,79 @@ export default function ControlCenterView() {
                       </button>
                     )}
                   </div>
+
+                  {/* Token Pricing Rate Summary & Optional Custom Override */}
+                  <div className="provider-meta" style={{ marginTop: '6px' }}>
+                    {rateInfo?.pricing_available && rateInfo.rate ? (
+                      <span className="tag code">
+                        Rate ({rateInfo.rate.source}): ${rateInfo.rate.input_per_1m}/1M in ·{' '}
+                        {rateInfo.rate.cached_input_per_1m != null
+                          ? `$${rateInfo.rate.cached_input_per_1m}/1M cached · `
+                          : ''}
+                        ${rateInfo.rate.output_per_1m}/1M out
+                      </span>
+                    ) : (
+                      <span className="tag">Rate unconfigured for {draftModel}</span>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-quiet"
+                      onClick={() => setEditingRate((v) => !v)}
+                    >
+                      {editingRate ? 'Cancel' : rateInfo?.pricing_available ? 'Edit rate' : 'Set rate'}
+                    </button>
+                  </div>
+
+                  {editingRate && (
+                    <form
+                      onSubmit={handleSaveCustomRate}
+                      className="row-wrap"
+                      style={{ marginTop: '8px', alignItems: 'flex-end' }}
+                    >
+                      <div className="field" style={{ gap: '3px', width: '110px' }}>
+                        <label htmlFor="rate-in">Input $/1M</label>
+                        <input
+                          id="rate-in"
+                          type="number"
+                          step="any"
+                          min="0"
+                          className="input input-sm"
+                          value={rateDraft.input}
+                          onChange={(e) => setRateDraft((r) => ({ ...r, input: e.target.value }))}
+                          required
+                        />
+                      </div>
+                      <div className="field" style={{ gap: '3px', width: '115px' }}>
+                        <label htmlFor="rate-cached">Cached $/1M</label>
+                        <input
+                          id="rate-cached"
+                          type="number"
+                          step="any"
+                          min="0"
+                          className="input input-sm"
+                          placeholder="optional"
+                          value={rateDraft.cached}
+                          onChange={(e) => setRateDraft((r) => ({ ...r, cached: e.target.value }))}
+                        />
+                      </div>
+                      <div className="field" style={{ gap: '3px', width: '110px' }}>
+                        <label htmlFor="rate-out">Output $/1M</label>
+                        <input
+                          id="rate-out"
+                          type="number"
+                          step="any"
+                          min="0"
+                          className="input input-sm"
+                          value={rateDraft.output}
+                          onChange={(e) => setRateDraft((r) => ({ ...r, output: e.target.value }))}
+                          required
+                        />
+                      </div>
+                      <button type="submit" className="btn btn-sm" disabled={savingRate}>
+                        {savingRate ? 'Saving…' : 'Save rate'}
+                      </button>
+                    </form>
+                  )}
                 </div>
               )}
             </div>

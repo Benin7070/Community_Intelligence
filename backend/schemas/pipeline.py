@@ -118,6 +118,57 @@ class FeedbackResponse(BaseModel):
     preferred_model: Optional[str] = None
     is_locked: bool = True
 
+class TokenCostBreakdown(BaseModel):
+    pricing_available: bool = False
+    pricing_source: str = "unlisted"  # catalog | custom | deterministic | unlisted
+    currency: str = "USD"
+    input_rate_per_1m: Optional[float] = None
+    cached_input_rate_per_1m: Optional[float] = None
+    output_rate_per_1m: Optional[float] = None
+    input_cost_usd: Optional[float] = None
+    cached_cost_usd: Optional[float] = None
+    output_cost_usd: Optional[float] = None
+    total_cost_usd: Optional[float] = None
+
+
+class TokenStageEntry(BaseModel):
+    stage_id: str
+    stage_label: str
+    source_type: str = "llm"  # llm | deterministic | fallback
+    provider: str = "none"
+    model_id: str = ""
+    call_count: int = 0
+    usage_available: bool = False
+    input_tokens: int = 0
+    cached_tokens: int = 0
+    output_tokens: int = 0
+    reasoning_tokens: int = 0
+    total_tokens: int = 0
+    cost: TokenCostBreakdown = Field(default_factory=TokenCostBreakdown)
+
+
+class TokenTotals(BaseModel):
+    input_tokens: int = 0
+    cached_tokens: int = 0
+    output_tokens: int = 0
+    reasoning_tokens: int = 0
+    total_tokens: int = 0
+    total_cost_usd: Optional[float] = None
+    known_cost_usd: float = 0.0
+    pricing_complete: bool = False
+
+
+class TokenBreakdown(BaseModel):
+    baseline: TokenStageEntry
+    ci_totals: TokenTotals = Field(default_factory=TokenTotals)
+    ci_stages: List[TokenStageEntry] = Field(default_factory=list)
+    grand_total_tokens: int = 0
+    grand_total_cost_usd: Optional[float] = None
+    delta_tokens: int = 0
+    delta_cost_usd: Optional[float] = None
+    ratio_to_baseline: Optional[float] = None
+
+
 class QueryResponse(BaseModel):
     query: str
     chat_id: str = ""
@@ -127,6 +178,7 @@ class QueryResponse(BaseModel):
     ci_latency_ms: int = 0
     ci_token_usage: int = 0
     competitor_token_usage: int = 0
+    token_breakdown: Optional[TokenBreakdown] = None
     routing: QueryRoutingInfo
     headline_answer: str
     detailed_synthesis: str = ""

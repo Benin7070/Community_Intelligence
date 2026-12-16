@@ -236,6 +236,14 @@ def _get_or_create_bucket(
                     count_comp_latency=0,
                     sum_ci_tokens=0,
                     sum_comp_tokens=0,
+                    sum_ci_input_tokens=0,
+                    sum_ci_output_tokens=0,
+                    sum_comp_input_tokens=0,
+                    sum_comp_output_tokens=0,
+                    sum_ci_cost_usd=0.0,
+                    sum_comp_cost_usd=0.0,
+                    count_ci_cost=0,
+                    count_comp_cost=0,
                     sum_confidence=0.0,
                     count_confidence=0,
                     abstentions=0,
@@ -293,11 +301,39 @@ def extract_turn_scalars(resp_obj_or_dict: Any) -> Dict[str, Any]:
     sources_total = sum(int(v or 0) for v in (data.get("sources_summary") or {}).values())
     routing = data.get("routing") or {}
 
+    tb = data.get("token_breakdown") or {}
+    ci_tot_obj = tb.get("ci_totals") or {}
+    base_obj = tb.get("baseline") or {}
+    base_cost_obj = base_obj.get("cost") or {}
+
+    ci_models_used = []
+    for st in (tb.get("ci_stages") or []):
+        if st.get("source_type") == "deterministic" or not st.get("model_id"):
+            continue
+        mid = str(st["model_id"])
+        if mid not in ci_models_used:
+            ci_models_used.append(mid)
+
     return {
         "ci_latency_ms": int(data.get("ci_latency_ms") or 0),
         "competitor_latency_ms": int(data.get("competitor_latency_ms") or 0),
         "ci_token_usage": int(data.get("ci_token_usage") or 0),
         "competitor_token_usage": int(data.get("competitor_token_usage") or 0),
+        "ci_input_tokens": int(ci_tot_obj.get("input_tokens") or 0),
+        "ci_output_tokens": int(ci_tot_obj.get("output_tokens") or 0),
+        "competitor_input_tokens": int(base_obj.get("input_tokens") or 0),
+        "competitor_output_tokens": int(base_obj.get("output_tokens") or 0),
+        "ci_cost_usd": (
+            float(ci_tot_obj["total_cost_usd"])
+            if ci_tot_obj.get("total_cost_usd") is not None
+            else None
+        ),
+        "competitor_cost_usd": (
+            float(base_cost_obj["total_cost_usd"])
+            if base_cost_obj.get("total_cost_usd") is not None
+            else None
+        ),
+        "ci_model_summary": ", ".join(ci_models_used) if ci_models_used else None,
         "confidence_score": float(conf) if conf is not None else None,
         "epistemic_uncertainty": float(epistemic) if epistemic is not None else None,
         "aleatoric_uncertainty": float(aleatoric) if aleatoric is not None else None,
@@ -342,6 +378,13 @@ def sync_query_turn(
     comp_ms = int(scalars.get("competitor_latency_ms") or 0)
     ci_tok = int(scalars.get("ci_token_usage") or 0)
     comp_tok = int(scalars.get("competitor_token_usage") or 0)
+    ci_in_tok = int(scalars.get("ci_input_tokens") or 0)
+    ci_out_tok = int(scalars.get("ci_output_tokens") or 0)
+    comp_in_tok = int(scalars.get("competitor_input_tokens") or 0)
+    comp_out_tok = int(scalars.get("competitor_output_tokens") or 0)
+    ci_cost = scalars.get("ci_cost_usd")
+    comp_cost = scalars.get("competitor_cost_usd")
+    ci_models = scalars.get("ci_model_summary")
     conf = scalars.get("confidence_score")
     abstention = bool(scalars.get("abstention_triggered"))
 
@@ -356,6 +399,13 @@ def sync_query_turn(
         existing.latency_delta_ms = ci_ms - comp_ms
         existing.ci_token_usage = ci_tok
         existing.competitor_token_usage = comp_tok
+        existing.ci_input_tokens = ci_in_tok
+        existing.ci_output_tokens = ci_out_tok
+        existing.competitor_input_tokens = comp_in_tok
+        existing.competitor_output_tokens = comp_out_tok
+        existing.ci_cost_usd = ci_cost
+        existing.competitor_cost_usd = comp_cost
+        existing.ci_model_summary = ci_models
         existing.confidence_score = conf
         existing.epistemic_uncertainty = scalars.get("epistemic_uncertainty")
         existing.aleatoric_uncertainty = scalars.get("aleatoric_uncertainty")
@@ -391,6 +441,13 @@ def sync_query_turn(
         latency_delta_ms=ci_ms - comp_ms,
         ci_token_usage=ci_tok,
         competitor_token_usage=comp_tok,
+        ci_input_tokens=ci_in_tok,
+        ci_output_tokens=ci_out_tok,
+        competitor_input_tokens=comp_in_tok,
+        competitor_output_tokens=comp_out_tok,
+        ci_cost_usd=ci_cost,
+        competitor_cost_usd=comp_cost,
+        ci_model_summary=ci_models,
         confidence_score=conf,
         epistemic_uncertainty=scalars.get("epistemic_uncertainty"),
         aleatoric_uncertainty=scalars.get("aleatoric_uncertainty"),
@@ -415,6 +472,16 @@ def sync_query_turn(
         bucket.count_comp_latency += 1
     bucket.sum_ci_tokens += ci_tok
     bucket.sum_comp_tokens += comp_tok
+    bucket.sum_ci_input_tokens += ci_in_tok
+    bucket.sum_ci_output_tokens += ci_out_tok
+    bucket.sum_comp_input_tokens += comp_in_tok
+    bucket.sum_comp_output_tokens += comp_out_tok
+    if ci_cost is not None:
+        bucket.sum_ci_cost_usd += float(ci_cost)
+        bucket.count_ci_cost += 1
+    if comp_cost is not None:
+        bucket.sum_comp_cost_usd += float(comp_cost)
+        bucket.count_comp_cost += 1
     if conf is not None:
         bucket.sum_confidence += float(conf)
         bucket.count_confidence += 1
@@ -805,6 +872,14 @@ def rebuild_warehouse(db: Session):
                 count_comp_latency=0,
                 sum_ci_tokens=0,
                 sum_comp_tokens=0,
+                sum_ci_input_tokens=0,
+                sum_ci_output_tokens=0,
+                sum_comp_input_tokens=0,
+                sum_comp_output_tokens=0,
+                sum_ci_cost_usd=0.0,
+                sum_comp_cost_usd=0.0,
+                count_ci_cost=0,
+                count_comp_cost=0,
                 sum_confidence=0.0,
                 count_confidence=0,
                 abstentions=0,
@@ -880,6 +955,14 @@ def query_chat_records_and_kpis(
         "count_comp_latency": 0,
         "total_ci_tokens": 0,
         "total_comp_tokens": 0,
+        "total_ci_input_tokens": 0,
+        "total_ci_output_tokens": 0,
+        "total_comp_input_tokens": 0,
+        "total_comp_output_tokens": 0,
+        "total_ci_cost_usd": 0.0,
+        "total_comp_cost_usd": 0.0,
+        "count_ci_cost": 0,
+        "count_comp_cost": 0,
         "sum_confidence": 0.0,
         "count_confidence": 0,
         "abstentions": 0,
@@ -900,6 +983,14 @@ def query_chat_records_and_kpis(
         overall["count_comp_latency"] += int(b.count_comp_latency or 0)
         overall["total_ci_tokens"] += int(b.sum_ci_tokens or 0)
         overall["total_comp_tokens"] += int(b.sum_comp_tokens or 0)
+        overall["total_ci_input_tokens"] += int(getattr(b, "sum_ci_input_tokens", 0) or 0)
+        overall["total_ci_output_tokens"] += int(getattr(b, "sum_ci_output_tokens", 0) or 0)
+        overall["total_comp_input_tokens"] += int(getattr(b, "sum_comp_input_tokens", 0) or 0)
+        overall["total_comp_output_tokens"] += int(getattr(b, "sum_comp_output_tokens", 0) or 0)
+        overall["total_ci_cost_usd"] += float(getattr(b, "sum_ci_cost_usd", 0.0) or 0.0)
+        overall["total_comp_cost_usd"] += float(getattr(b, "sum_comp_cost_usd", 0.0) or 0.0)
+        overall["count_ci_cost"] += int(getattr(b, "count_ci_cost", 0) or 0)
+        overall["count_comp_cost"] += int(getattr(b, "count_comp_cost", 0) or 0)
         overall["sum_confidence"] += float(b.sum_confidence or 0.0)
         overall["count_confidence"] += int(b.count_confidence or 0)
         overall["abstentions"] += int(b.abstentions or 0)
@@ -919,6 +1010,8 @@ def query_chat_records_and_kpis(
                 "count_comp_latency": 0,
                 "total_ci_tokens": 0,
                 "total_comp_tokens": 0,
+                "total_ci_cost_usd": 0.0,
+                "total_comp_cost_usd": 0.0,
             },
         )
         fam["total_turns"] += b.total_turns
@@ -932,6 +1025,8 @@ def query_chat_records_and_kpis(
         fam["count_comp_latency"] += int(b.count_comp_latency or 0)
         fam["total_ci_tokens"] += int(b.sum_ci_tokens or 0)
         fam["total_comp_tokens"] += int(b.sum_comp_tokens or 0)
+        fam["total_ci_cost_usd"] += float(getattr(b, "sum_ci_cost_usd", 0.0) or 0.0)
+        fam["total_comp_cost_usd"] += float(getattr(b, "sum_comp_cost_usd", 0.0) or 0.0)
 
     overall["unvoted_turns"] = max(0, overall["total_turns"] - overall["voted_turns"])
     overall["active_turns"] = max(0, overall["total_turns"] - overall["deleted_turns"])
@@ -950,6 +1045,8 @@ def query_chat_records_and_kpis(
         if overall["count_comp_latency"] > 0
         else 0
     )
+    overall["total_ci_cost_usd"] = round(overall["total_ci_cost_usd"], 6)
+    overall["total_comp_cost_usd"] = round(overall["total_comp_cost_usd"], 6)
     overall["avg_confidence_pct"] = (
         round((overall["sum_confidence"] / overall["count_confidence"]) * 100, 1)
         if overall["count_confidence"] > 0
@@ -979,6 +1076,8 @@ def query_chat_records_and_kpis(
             ),
             "total_ci_tokens": fm["total_ci_tokens"],
             "total_comp_tokens": fm["total_comp_tokens"],
+            "total_ci_cost_usd": round(fm["total_ci_cost_usd"], 6),
+            "total_comp_cost_usd": round(fm["total_comp_cost_usd"], 6),
         })
 
     # 2. SQL filtered query on fact_chat_turns
@@ -1060,6 +1159,13 @@ def query_chat_records_and_kpis(
             "latency_delta_ms": r.latency_delta_ms,
             "ci_token_usage": r.ci_token_usage,
             "competitor_token_usage": r.competitor_token_usage,
+            "ci_input_tokens": int(getattr(r, "ci_input_tokens", 0) or 0),
+            "ci_output_tokens": int(getattr(r, "ci_output_tokens", 0) or 0),
+            "competitor_input_tokens": int(getattr(r, "competitor_input_tokens", 0) or 0),
+            "competitor_output_tokens": int(getattr(r, "competitor_output_tokens", 0) or 0),
+            "ci_cost_usd": getattr(r, "ci_cost_usd", None),
+            "competitor_cost_usd": getattr(r, "competitor_cost_usd", None),
+            "ci_model_summary": getattr(r, "ci_model_summary", None),
             "confidence_score": r.confidence_score,
             "epistemic_uncertainty": r.epistemic_uncertainty,
             "aleatoric_uncertainty": r.aleatoric_uncertainty,

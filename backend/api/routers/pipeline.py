@@ -83,7 +83,8 @@ async def run_query(
 
         pipeline_mode = settings.pipeline_mode if settings else "real"
         router_tokens = 0
-        
+        router_token_details = None
+
         # --- DYNAMIC ROUTING FROM TEST RIG DEPLOYMENT ---
         if pipeline_mode == "real":
             import os
@@ -99,14 +100,15 @@ async def run_query(
                             await manager.broadcast({"module": "0.0 Query Router", "status": "started", "details": {"task": "Classifying query intent"}})
                             classification = await execute_classifier_node(request.query)
                             router_tokens = int(classification.get("token_usage", 0) or 0)
+                            router_token_details = classification.get("token_details")
                             dest = classification.get("destination")
-                            
+
                             # Follow the visual rule set in Test Rig
                             if dest != rule.get("value"):
                                 pipeline_mode = "standard"
-                                await manager.broadcast({"module": "0.0 Query Router", "status": "completed", "details": {"note": f"Routed to Standard LLM (Intent: {dest})", "confidence": classification.get("confidence"), "token_usage": router_tokens}})
+                                await manager.broadcast({"module": "0.0 Query Router", "status": "completed", "details": {"note": f"Routed to Standard LLM (Intent: {dest})", "confidence": classification.get("confidence"), "token_usage": router_tokens, "token_details": router_token_details}})
                             else:
-                                await manager.broadcast({"module": "0.0 Query Router", "status": "completed", "details": {"note": f"Routed to CI Pipeline (Intent: {dest})", "confidence": classification.get("confidence"), "token_usage": router_tokens}})
+                                await manager.broadcast({"module": "0.0 Query Router", "status": "completed", "details": {"note": f"Routed to CI Pipeline (Intent: {dest})", "confidence": classification.get("confidence"), "token_usage": router_tokens, "token_details": router_token_details}})
                 except Exception as e:
                     print(f"Routing rule error: {e}")
                     pass
@@ -167,19 +169,105 @@ async def run_query(
 
             # Generate Competitor Baseline
             from llm.provider import LLMProvider
+            from services.pricing import build_token_breakdown, make_token_stage_entry
             provider = LLMProvider()
             comp_start = time.time()
+            comp_details = {
+                "provider": competitor_provider or "openai",
+                "model_id": competitor_model,
+                "call_count": 0,
+                "usage_available": False,
+                "input_tokens": 0,
+                "cached_tokens": 0,
+                "output_tokens": 0,
+                "reasoning_tokens": 0,
+                "total_tokens": 0,
+            }
             try:
                 competitor_prompt = f"Please provide a comprehensive technical answer to this query: {request.query}"
-                chatgpt_response, competitor_tokens = await provider.generate_completion_with_usage(
+                comp_details = await provider.generate_completion_with_details(
                     competitor_prompt,
                     model_preference=competitor_model,
                     provider_preference=competitor_provider,
                 )
+                chatgpt_response = comp_details.get("text")
+                competitor_tokens = int(comp_details.get("total_tokens") or 0)
             except Exception as e:
                 chatgpt_response = f"Competitor Baseline failed: {str(e)}"
                 competitor_tokens = 0
             competitor_latency_ms = round((time.time() - comp_start) * 1000)
+
+            ci_stage_entries = []
+            if router_token_details is not None:
+                r_type = "llm" if (router_token_details.get("call_count") or 0) > 0 else "deterministic"
+                ci_stage_entries.append(
+                    make_token_stage_entry(
+                        "0.0",
+                        "0.0 Query Router",
+                        source_type=r_type,
+                        token_details=router_token_details,
+                        db=db,
+                    )
+                )
+            ci_stage_entries.extend([
+                make_token_stage_entry(
+                    "1.0",
+                    "1.0 Data Acquisition",
+                    source_type="llm",
+                    token_details=(m1_data.get("_meta") or {}).get("token_details"),
+                    db=db,
+                ),
+                make_token_stage_entry(
+                    "2.0",
+                    "2.0 Claim Extraction",
+                    source_type="llm",
+                    token_details=(m2_data.get("_meta") or {}).get("token_details"),
+                    db=db,
+                ),
+                make_token_stage_entry(
+                    "3.0",
+                    "3.0 Synthesis & Clustering",
+                    source_type="llm",
+                    token_details=(m3_data.get("_meta") or {}).get("token_details"),
+                    db=db,
+                ),
+                make_token_stage_entry(
+                    "4.0",
+                    "4.0 Reliability & Math",
+                    source_type="deterministic",
+                    token_details={"provider": "local", "model_id": "ieee-scred-sigmoid"},
+                    db=db,
+                ),
+                make_token_stage_entry(
+                    "5.0",
+                    "5.0 Uncertainty Guardrail",
+                    source_type="deterministic",
+                    token_details={"provider": "local", "model_id": "bayesian-abstain-guard"},
+                    db=db,
+                ),
+                make_token_stage_entry(
+                    "6.0",
+                    "6.0 Beautifier & Generation",
+                    source_type="llm",
+                    token_details=m6_data.get("token_details"),
+                    db=db,
+                ),
+            ])
+            base_stage_entry = make_token_stage_entry(
+                "baseline",
+                "Competitor Baseline",
+                source_type="llm" if comp_details.get("call_count") else "fallback",
+                token_details=comp_details,
+                fallback_provider=competitor_provider or "openai",
+                fallback_model_id=competitor_model,
+                db=db,
+            )
+            real_token_breakdown = build_token_breakdown(
+                baseline_entry=base_stage_entry,
+                ci_stages=ci_stage_entries,
+            )
+            ci_token_usage = real_token_breakdown["ci_totals"]["total_tokens"]
+            competitor_tokens = real_token_breakdown["baseline"]["total_tokens"]
 
             from pipeline.real_response_builder import build_real_mode_structured_payload
             real_structured = build_real_mode_structured_payload(
@@ -237,24 +325,64 @@ async def run_query(
         else:
             # --- STANDARD LLM PIPELINE ---
             from llm.provider import LLMProvider
+            from services.pricing import build_token_breakdown, make_token_stage_entry
             provider = LLMProvider()
             await manager.broadcast({"module": "Standard LLM Generation", "status": "started", "details": {"task": "Generating generic response"}})
-            
+
             prompt = f"You are a helpful assistant. Please answer the following query: {request.query}"
-            raw_response, std_tokens = await provider.generate_completion_with_usage(
+            std_details = await provider.generate_completion_with_details(
                 prompt,
                 model_preference=competitor_model,
                 provider_preference=competitor_provider,
             )
-            
+            raw_response = std_details.get("text")
+            std_tokens = int(std_details.get("total_tokens") or 0)
+
             headline_answer = "Generated via Standard LLM."
             detailed_synthesis = raw_response or "No LLM provider configured."
             chatgpt_response = raw_response
-            ci_token_usage = router_tokens + int(std_tokens or 0)
-            competitor_tokens = int(std_tokens or 0)
             confidence_explanation = "Confidence: Unknown (Standard LLMs do not calibrate confidence)."
-            
-            await manager.broadcast({"module": "Standard LLM Generation", "status": "completed", "details": {"headline": "Standard LLM Response ready.", "token_usage": std_tokens}})
+
+            std_ci_stages = []
+            if router_token_details is not None:
+                r_type = "llm" if (router_token_details.get("call_count") or 0) > 0 else "deterministic"
+                std_ci_stages.append(
+                    make_token_stage_entry(
+                        "0.0",
+                        "0.0 Query Router",
+                        source_type=r_type,
+                        token_details=router_token_details,
+                        db=db,
+                    )
+                )
+            std_ci_stages.append(
+                make_token_stage_entry(
+                    "standard",
+                    "Standard LLM Answer",
+                    source_type="llm" if std_details.get("call_count") else "fallback",
+                    token_details=std_details,
+                    fallback_provider=competitor_provider or "openai",
+                    fallback_model_id=competitor_model,
+                    db=db,
+                )
+            )
+            std_base_entry = make_token_stage_entry(
+                "baseline",
+                "Competitor Baseline",
+                source_type="llm" if std_details.get("call_count") else "fallback",
+                token_details=std_details,
+                fallback_provider=competitor_provider or "openai",
+                fallback_model_id=competitor_model,
+                db=db,
+            )
+            real_token_breakdown = build_token_breakdown(
+                baseline_entry=std_base_entry,
+                ci_stages=std_ci_stages,
+            )
+            ci_token_usage = real_token_breakdown["ci_totals"]["total_tokens"]
+            competitor_tokens = real_token_breakdown["baseline"]["total_tokens"]
+
+            await manager.broadcast({"module": "Standard LLM Generation", "status": "completed", "details": {"headline": "Standard LLM Response ready.", "token_usage": std_tokens, "token_details": std_details}})
 
         if pipeline_mode == "real":
             ci_latency_ms = ci_only_latency_ms
@@ -285,6 +413,7 @@ async def run_query(
                 competitor_latency_ms=competitor_latency_ms if 'competitor_latency_ms' in locals() else 0,
                 ci_token_usage=ci_token_usage if 'ci_token_usage' in locals() else 0,
                 competitor_token_usage=competitor_tokens if 'competitor_tokens' in locals() else 0,
+                token_breakdown=real_token_breakdown if 'real_token_breakdown' in locals() else None,
                 competitor_model=competitor_model,
                 chat_id=chat_id,
                 message_id=message_id,

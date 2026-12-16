@@ -10,6 +10,17 @@ async def execute_acquisition_node(query: str, active_sources: list[str]) -> dic
     
     # 1. AI MULTI-QUERY FORMULATION
     acq_tokens = 0
+    acq_token_details = {
+        "provider": "none",
+        "model_id": "",
+        "call_count": 0,
+        "usage_available": False,
+        "input_tokens": 0,
+        "cached_tokens": 0,
+        "output_tokens": 0,
+        "reasoning_tokens": 0,
+        "total_tokens": 0,
+    }
     try:
         provider = LLMProvider()
         prompt = (
@@ -19,17 +30,31 @@ async def execute_acquisition_node(query: str, active_sources: list[str]) -> dic
             f"3. A 4-keyword query focused on errors, bugs, or production usage.\n"
             f"Output ONLY the 3 queries separated by the pipe character '|' and nothing else."
         )
-        llm_resp, acq_tokens = await provider.generate_completion_with_usage(prompt)
+        details = await provider.generate_completion_with_details(prompt)
+        llm_resp = details.get("text")
+        acq_tokens = int(details.get("total_tokens") or 0)
+        acq_token_details = {
+            "provider": details.get("provider", "openai"),
+            "model_id": details.get("model_id", "gpt-4o-mini"),
+            "call_count": int(details.get("call_count") or 0),
+            "usage_available": bool(details.get("usage_available")),
+            "input_tokens": int(details.get("input_tokens") or 0),
+            "cached_tokens": int(details.get("cached_tokens") or 0),
+            "output_tokens": int(details.get("output_tokens") or 0),
+            "reasoning_tokens": int(details.get("reasoning_tokens") or 0),
+            "total_tokens": acq_tokens,
+        }
         optimized_queries = [q.strip().replace('"', '') for q in (llm_resp or '').split('|') if q.strip()][:3]
         if not optimized_queries:
             optimized_queries = [query]
     except Exception:
         optimized_queries = [query]
-        
+
     results["_meta"] = {
         "original_query": query,
         "ai_generated_queries": optimized_queries,
         "token_usage": acq_tokens,
+        "token_details": acq_token_details,
         "note": "AI Multi-Query Engine: Firing multiple tailored queries to guarantee lexical hits."
     }
 

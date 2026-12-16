@@ -6,6 +6,7 @@ import { usePipeline } from '../../context/PipelineContext';
 import { useTheme } from '../../context/ThemeContext';
 import Icon from '../common/Icon';
 import EvidenceTraceModal from './EvidenceTraceModal';
+import { formatUsd } from '../common/TokenBreakdownPanel';
 import { buildCollation, tokenize, tokenOverlap } from '../../utils/collate';
 
 function shortModelLabel(model) {
@@ -70,6 +71,7 @@ export default function ChatTurnItem({
   const [flashedIdx, setFlashedIdx] = useState(null);
   const [expandedAnswer, setExpandedAnswer] = useState(null);
   const [traceOpen, setTraceOpen] = useState(false);
+  const [traceInitialTab, setTraceInitialTab] = useState('calibration');
   const [elapsedMs, setElapsedMs] = useState(0);
   const dialogRef = useRef(null);
 
@@ -186,6 +188,11 @@ export default function ChatTurnItem({
   const compTokens = localData?.competitor_token_usage || 0;
   const ciLatency = localData?.ci_latency_ms || 0;
   const ciTokens = localData?.ci_token_usage || 0;
+  const tb = localData?.token_breakdown || null;
+  const baseStage = tb?.baseline || null;
+  const ciTotals = tb?.ci_totals || null;
+  const baseCostUsd = baseStage?.cost?.pricing_available ? baseStage.cost.total_cost_usd : null;
+  const ciCostUsd = ciTotals?.pricing_complete ? ciTotals.total_cost_usd : null;
 
   const answerAText = localData?.chatgpt_response || '';
   const answerBText = localData?.detailed_synthesis || localData?.headline_answer || '';
@@ -473,10 +480,24 @@ export default function ChatTurnItem({
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => setTraceOpen(true)}
+              onClick={() => {
+                setTraceInitialTab('calibration');
+                setTraceOpen(true);
+              }}
             >
               <Icon name="flow" />
               <span>Inspect trace</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                setTraceInitialTab('tokens');
+                setTraceOpen(true);
+              }}
+            >
+              <Icon name="text" />
+              <span>Tokens &amp; cost</span>
             </button>
             <div className="seg" role="group" aria-label="Comparison layout">
               <button
@@ -528,9 +549,16 @@ export default function ChatTurnItem({
                     {formatLatencySec(compLatency)}
                   </span>
                   {compTokens > 0 && (
-                    <span title="Tokens used">
+                    <span
+                      title={
+                        baseStage
+                          ? `${baseStage.model_id}: ${baseStage.input_tokens} in / ${baseStage.output_tokens} out`
+                          : 'Tokens used'
+                      }
+                    >
                       <Icon name="text" />
-                      {compTokens} tokens
+                      {compTokens.toLocaleString()} tok
+                      {baseCostUsd != null ? ` · ${formatUsd(baseCostUsd)}` : ''}
                     </span>
                   )}
                 </div>
@@ -602,9 +630,16 @@ export default function ChatTurnItem({
                     {formatLatencySec(ciLatency)}
                   </span>
                   {ciTokens > 0 && (
-                    <span title="Tokens used">
+                    <span
+                      title={
+                        ciTotals
+                          ? `CI total: ${ciTotals.input_tokens} in / ${ciTotals.output_tokens} out`
+                          : 'Tokens used'
+                      }
+                    >
                       <Icon name="text" />
-                      {ciTokens} tokens
+                      {ciTokens.toLocaleString()} tok
+                      {ciCostUsd != null ? ` · ${formatUsd(ciCostUsd)}` : ''}
                     </span>
                   )}
                 </div>
@@ -646,13 +681,12 @@ export default function ChatTurnItem({
                   </div>
                 </div>
                 <span
-                  className={`tag ${
-                    !hasCalibratedConfidence
-                      ? ''
-                      : abstained || clusterStatus === 'contradicted'
-                        ? 'tag-red'
-                        : 'tag-mark'
-                  }`}
+                  className={`tag ${!hasCalibratedConfidence
+                    ? ''
+                    : abstained || clusterStatus === 'contradicted'
+                      ? 'tag-red'
+                      : 'tag-mark'
+                    }`}
                   style={{ width: 'max-content' }}
                 >
                   {!hasCalibratedConfidence
@@ -950,6 +984,7 @@ export default function ChatTurnItem({
         onClose={() => setTraceOpen(false)}
         data={localData}
         query={query}
+        initialTab={traceInitialTab}
       />
     </article>
   );

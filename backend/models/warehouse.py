@@ -97,6 +97,13 @@ class FactChatTurn(Base):
     latency_delta_ms = Column(Integer, default=0, nullable=False)  # ci - competitor
     ci_token_usage = Column(Integer, default=0, nullable=False)
     competitor_token_usage = Column(Integer, default=0, nullable=False)
+    ci_input_tokens = Column(Integer, default=0, nullable=False)
+    ci_output_tokens = Column(Integer, default=0, nullable=False)
+    competitor_input_tokens = Column(Integer, default=0, nullable=False)
+    competitor_output_tokens = Column(Integer, default=0, nullable=False)
+    ci_cost_usd = Column(Float, nullable=True)
+    competitor_cost_usd = Column(Float, nullable=True)
+    ci_model_summary = Column(String, nullable=True)
 
     confidence_score = Column(Float, nullable=True)
     epistemic_uncertainty = Column(Float, nullable=True)
@@ -141,6 +148,14 @@ class AggDailyModelKpi(Base):
 
     sum_ci_tokens = Column(BIGINT_ID, default=0, nullable=False)
     sum_comp_tokens = Column(BIGINT_ID, default=0, nullable=False)
+    sum_ci_input_tokens = Column(BIGINT_ID, default=0, nullable=False)
+    sum_ci_output_tokens = Column(BIGINT_ID, default=0, nullable=False)
+    sum_comp_input_tokens = Column(BIGINT_ID, default=0, nullable=False)
+    sum_comp_output_tokens = Column(BIGINT_ID, default=0, nullable=False)
+    sum_ci_cost_usd = Column(Float, default=0.0, nullable=False)
+    sum_comp_cost_usd = Column(Float, default=0.0, nullable=False)
+    count_ci_cost = Column(Integer, default=0, nullable=False)
+    count_comp_cost = Column(Integer, default=0, nullable=False)
     sum_confidence = Column(Float, default=0.0, nullable=False)
     count_confidence = Column(Integer, default=0, nullable=False)
     abstentions = Column(Integer, default=0, nullable=False)

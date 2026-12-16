@@ -2,21 +2,22 @@ import React, { useState, useEffect, useRef } from 'react';
 import Icon from '../common/Icon';
 import ConflictsCalibrationPanel from '../common/ConflictsCalibrationPanel';
 import ProvenanceGraphCanvas from '../common/ProvenanceGraphCanvas';
+import TokenBreakdownPanel from '../common/TokenBreakdownPanel';
 
-export default function EvidenceTraceModal({ open, onClose, data, query }) {
+export default function EvidenceTraceModal({ open, onClose, data, query, initialTab = 'calibration' }) {
   const dlgRef = useRef(null);
-  const [tab, setTab] = useState('calibration'); // 'calibration' | 'provenance' | 'sources'
+  const [tab, setTab] = useState(initialTab);
 
   useEffect(() => {
     const dlg = dlgRef.current;
     if (!dlg) return;
     if (open && !dlg.open) {
-      setTab('calibration');
+      setTab(initialTab || 'calibration');
       dlg.showModal();
     } else if (!open && dlg.open) {
       dlg.close();
     }
-  }, [open]);
+  }, [open, initialTab]);
 
   if (!data) {
     return <dialog ref={dlgRef} className="dlg dlg-wide" />;
@@ -80,6 +81,15 @@ export default function EvidenceTraceModal({ open, onClose, data, query }) {
             onClick={() => setTab('sources')}
           >
             Sources &amp; routing
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'tokens'}
+            aria-pressed={tab === 'tokens'}
+            onClick={() => setTab('tokens')}
+          >
+            Tokens &amp; cost
           </button>
         </div>
 
@@ -158,6 +168,15 @@ export default function EvidenceTraceModal({ open, onClose, data, query }) {
               </div>
             </div>
           </div>
+        )}
+
+        {tab === 'tokens' && (
+          <TokenBreakdownPanel
+            tokenBreakdown={data.token_breakdown}
+            ciTokens={data.ci_token_usage}
+            compTokens={data.competitor_token_usage}
+            compModel={data.competitor_model}
+          />
         )}
       </div>
 
