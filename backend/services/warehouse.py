@@ -25,9 +25,9 @@ def normalize_model(raw_model: Optional[str]) -> Tuple[str, str, str, str]:
         return ("claude-3.5-sonnet", "claude-3.5-sonnet", "anthropic", "Claude 3.5 Sonnet")
     if "gemini" in low or "google" in low:
         return ("gemini-1.5-pro", "gemini-1.5-pro", "gemini", "Gemini 1.5 Pro")
-    if "gpt-4o-mini" in low:
-        return ("gpt-4o-mini", "gpt-4o", "openai", "GPT-4o mini")
-    if "gpt" in low or "openai" in low or not raw:
+    if "gpt-4o-mini" in low or not raw:
+        return ("gpt-4o-mini", "gpt-4o-mini", "openai", "GPT-4o mini")
+    if "gpt" in low or "openai" in low:
         return ("gpt-4o", "gpt-4o", "openai", "GPT-4o")
     return (low.replace(" ", "_"), "other", "custom", raw)
 
@@ -75,7 +75,17 @@ def ensure_dim_date(db: Session, dt: Optional[datetime]) -> int:
 def ensure_dim_model(db: Session, raw_model: Optional[str]) -> Tuple[str, str]:
     model_key, model_family, provider, display_name = normalize_model(raw_model)
     existing = db.query(DimModel).filter(DimModel.model_key == model_key).first()
-    if not existing:
+    if existing:
+        if (
+            existing.model_family != model_family
+            or existing.provider != provider
+            or existing.display_name != display_name
+        ):
+            existing.model_family = model_family
+            existing.provider = provider
+            existing.display_name = display_name
+            db.flush()
+    else:
         try:
             with db.begin_nested():
                 db.add(
@@ -590,7 +600,12 @@ def rebuild_warehouse(db: Session):
 
     def stage_model(raw_mod: Optional[str]) -> Tuple[str, str]:
         mkey, mfam, prov, dname = normalize_model(raw_mod)
-        if mkey not in existing_models:
+        if mkey in existing_models:
+            rec = existing_models[mkey]
+            rec.model_family = mfam
+            rec.provider = prov
+            rec.display_name = dname
+        else:
             rec = DimModel(
                 model_key=mkey,
                 model_family=mfam,

@@ -34,4 +34,4 @@ class SiteSettings(Base):
     maintenance_message = Column(String, default="The site is temporarily closed for maintenance. Please check back later.")
     email_alerts_enabled = Column(Boolean, default=True, nullable=False)
     pipeline_mode = Column(String, default="real", nullable=False)
-    competitor_model = Column(String, default="gpt-4o", nullable=False)
+    competitor_model = Column(String, default="gpt-4o-mini", nullable=False)

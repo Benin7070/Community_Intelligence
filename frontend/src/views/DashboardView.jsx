@@ -15,7 +15,7 @@ const STARTER_PICKS = [
 
 export default function DashboardView() {
   const [query, setQuery] = useState('');
-  const [competitorModel, setCompetitorModel] = useState('gpt-4o');
+  const [competitorModel, setCompetitorModel] = useState('gpt-4o-mini');
   const [siteSettings, setSiteSettings] = useState(null);
   const messagesEndRef = useRef(null);
 

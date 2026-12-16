@@ -11,7 +11,13 @@ from api.routers import (
     chat_router,
     testrig_router
 )
-from database import engine, Base, SessionLocal, ensure_soft_delete_columns
+from database import (
+    engine,
+    Base,
+    SessionLocal,
+    ensure_soft_delete_columns,
+    ensure_site_settings_defaults,
+)
 from models.user import User
 from models.preference import ModelPreference
 from models.chat import Chat, ChatMessage
@@ -23,6 +29,7 @@ from activity import tracker
 try:
     Base.metadata.create_all(bind=engine)
     ensure_soft_delete_columns()
+    ensure_site_settings_defaults()
     db_boot = SessionLocal()
     try:
         backfill_warehouse_if_empty(db_boot)

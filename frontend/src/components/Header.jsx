@@ -58,6 +58,8 @@ const MODE_LABELS = {
 };
 
 const MODEL_LABELS = {
+  'gpt-4o-mini': 'GPT-4o mini',
+  'OpenAI (GPT-4o-mini)': 'GPT-4o mini',
   'gpt-4o': 'GPT-4o',
   'claude-3.5-sonnet': 'Claude 3.5 Sonnet',
   'gemini-1.5-pro': 'Gemini 1.5 Pro',
@@ -67,7 +69,7 @@ export default function Header({ user, onLogout, currentView, onToggleRail }) {
   const { theme, toggleTheme } = useTheme();
   const [menuOpen, setMenuOpen] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
-  const [siteMeta, setSiteMeta] = useState({ mode: 'Real web search', model: 'GPT-4o' });
+  const [siteMeta, setSiteMeta] = useState({ mode: 'Real web search', model: 'GPT-4o mini' });
   const menuRef = useRef(null);
 
   useEffect(() => {
@@ -78,7 +80,7 @@ export default function Header({ user, onLogout, currentView, onToggleRail }) {
         const data = await res.json();
         setSiteMeta({
           mode: MODE_LABELS[data.pipeline_mode] || data.pipeline_mode || 'Real web search',
-          model: MODEL_LABELS[data.competitor_model] || data.competitor_model || 'GPT-4o',
+          model: MODEL_LABELS[data.competitor_model] || data.competitor_model || 'GPT-4o mini',
         });
       } catch {
         // leave default labels if unavailable

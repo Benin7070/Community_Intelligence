@@ -9,7 +9,7 @@ const PIPELINE_MODES = [
 ];
 
 const BASELINE_MODELS = [
-  { id: 'gpt-4o', label: 'GPT-4o' },
+  { id: 'gpt-4o-mini', label: 'GPT-4o mini' },
   { id: 'claude-3.5-sonnet', label: 'Claude 3.5 Sonnet' },
   { id: 'gemini-1.5-pro', label: 'Gemini 1.5 Pro' },
 ];
@@ -21,7 +21,7 @@ export default function ControlCenterView() {
     maintenance_message: 'Site is under maintenance.',
     email_alerts_enabled: 1,
     pipeline_mode: 'real',
-    competitor_model: 'gpt-4o',
+    competitor_model: 'gpt-4o-mini',
   });
   const [settingsLoading, setSettingsLoading] = useState(false);
 

@@ -57,7 +57,7 @@ async def run_query(
 
         chat_id = request.chat_id or f"chat_{uuid.uuid4().hex[:8]}"
         message_id = request.message_id or f"msg_{uuid.uuid4().hex[:8]}"
-        competitor_model = request.competitor_model or "OpenAI (GPT-4o-mini)"
+        competitor_model = request.competitor_model or "gpt-4o-mini"
 
         # 0. Ensure Chat exists and save User Message
         chat = db.query(Chat).filter(Chat.id == chat_id).first()

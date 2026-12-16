@@ -55,7 +55,7 @@ class SynthesisEngine:
                 print(f"[Synthesis] Official Gemini failed: {e}")
 
         # 2. Fallback to G4F
-        g4f_model = "gpt-4o"
+        g4f_model = "gpt-4o-mini"
         if "Claude" in selected_model or "Anthropic" in selected_model:
             g4f_model = "claude-3-sonnet"
         elif "Gemini" in selected_model:

@@ -86,3 +86,20 @@ def ensure_soft_delete_columns():
             for col_name, col_def in cols:
                 if col_name not in existing_cols:
                     conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}"))
+
+
+def ensure_site_settings_defaults():
+    """Migrate legacy 'gpt-4o' baseline selection in site_settings to 'gpt-4o-mini'."""
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(engine)
+    if "site_settings" not in set(inspector.get_table_names()):
+        return
+
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE site_settings SET competitor_model = 'gpt-4o-mini' "
+                "WHERE competitor_model = 'gpt-4o'"
+            )
+        )

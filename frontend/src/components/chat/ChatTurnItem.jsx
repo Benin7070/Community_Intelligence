@@ -9,7 +9,7 @@ import EvidenceTraceModal from './EvidenceTraceModal';
 import { buildCollation, tokenize, tokenOverlap } from '../../utils/collate';
 
 function shortModelLabel(model) {
-  if (!model) return 'GPT-4o';
+  if (!model) return 'GPT-4o mini';
   if (model.includes('claude')) return 'Claude 3.5 Sonnet';
   if (model.includes('gemini')) return 'Gemini 1.5 Pro';
   if (model.includes('gpt-4o-mini')) return 'GPT-4o mini';
@@ -173,7 +173,7 @@ export default function ChatTurnItem({
   const clusterStatus = primaryCluster?.status || 'supported';
   const abstained = clusterStatus === 'abstain' || primaryCluster?.uncertainty?.abstention_flag;
 
-  const compModel = localData?.competitor_model || competitorModel || 'gpt-4o';
+  const compModel = localData?.competitor_model || competitorModel || 'gpt-4o-mini';
   const compLatency = localData?.competitor_latency_ms || 0;
   const compTokens = localData?.competitor_token_usage || 0;
   const ciLatency = localData?.ci_latency_ms || 0;

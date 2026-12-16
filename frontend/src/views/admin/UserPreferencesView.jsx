@@ -32,10 +32,21 @@ function formatTokens(n) {
 }
 
 function modelFamilyLabel(fam) {
+  if (fam === 'gpt-4o-mini') return 'GPT-4o mini';
   if (fam === 'gpt-4o') return 'GPT-4o';
   if (fam === 'claude-3.5-sonnet') return 'Claude 3.5 Sonnet';
   if (fam === 'gemini-1.5-pro') return 'Gemini 1.5 Pro';
   return 'Other baseline';
+}
+
+function modelDisplayLabel(raw) {
+  if (!raw) return 'GPT-4o mini';
+  const low = raw.toLowerCase();
+  if (low.includes('claude')) return 'Claude 3.5 Sonnet';
+  if (low.includes('gemini')) return 'Gemini 1.5 Pro';
+  if (low.includes('gpt-4o-mini')) return 'GPT-4o mini';
+  if (low.includes('gpt-4o')) return 'GPT-4o';
+  return raw;
 }
 
 function prefMeta(pref) {
@@ -444,7 +455,8 @@ export default function UserPreferencesView() {
                 onChange={(e) => { setModelFilter(e.target.value); setPage(1); }}
               >
                 <option value="">All baseline models</option>
-                <option value="gpt-4o">GPT-4o / OpenAI</option>
+                <option value="gpt-4o-mini">GPT-4o mini</option>
+                <option value="gpt-4o">GPT-4o (legacy)</option>
                 <option value="claude-3.5-sonnet">Claude 3.5 Sonnet</option>
                 <option value="gemini-1.5-pro">Gemini 1.5 Pro</option>
               </select>
@@ -810,7 +822,7 @@ export default function UserPreferencesView() {
                       <header className="ans-head">
                         <span className="badge">A</span>
                         <span className="ans-name">Baseline</span>
-                        <span className="ans-model">{selectedItem.competitor_model || 'GPT-4o'}</span>
+                        <span className="ans-model">{modelDisplayLabel(selectedItem.competitor_model)}</span>
                         <div className="ans-metrics">
                           <span>
                             <Icon name="clock" />
