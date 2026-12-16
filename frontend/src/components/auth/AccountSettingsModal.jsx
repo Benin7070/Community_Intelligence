@@ -1,34 +1,65 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { AUTH_API } from '../../config';
+import { useAuth } from '../../context/AuthContext';
+import Icon from '../common/Icon';
 
-export default function AccountSettingsModal({ user, onClose }) {
-  const [mode, setMode] = useState('idle'); // 'idle', 'request_otp', 'reset_form'
+export default function AccountSettingsModal({ open, user, onClose }) {
+  const { token } = useAuth();
+  const dialogRef = useRef(null);
+
+  const [mode, setMode] = useState('idle'); // 'idle' | 'request_otp' | 'reset_form'
   const [otp, setOtp] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(null);
 
+  useEffect(() => {
+    const dlg = dialogRef.current;
+    if (!dlg) return;
+    if (open && !dlg.open) {
+      setMode('idle');
+      setOtp('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setError(null);
+      setSuccess(null);
+      dlg.showModal();
+    } else if (!open && dlg.open) {
+      dlg.close();
+    }
+  }, [open]);
+
+  const handleDialogClick = (e) => {
+    if (e.target === dialogRef.current) {
+      onClose();
+    }
+  };
+
+  const authHeader = token || localStorage.getItem('auth_token');
+
   const handleRequestOtp = async () => {
     setLoading(true);
     setError(null);
+    setSuccess(null);
     try {
-      const res = await fetch(`${AUTH_API}/request-otp`, {
+      const res = await fetch(`${AUTH_API}/password-reset/request-otp`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: user.email })
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authHeader}`,
+        },
       });
       const data = await res.json();
       if (res.ok) {
         setMode('reset_form');
       } else {
-        setError(data.detail || 'Failed to request OTP');
+        setError(data.detail || 'Failed to send verification code.');
       }
-    } catch (err) {
-      setError('Network error requesting OTP');
+    } catch {
+      setError('Network error requesting verification code.');
     } finally {
       setLoading(false);
     }
@@ -36,165 +67,239 @@ export default function AccountSettingsModal({ user, onClose }) {
 
   const handleSubmitReset = async (e) => {
     e.preventDefault();
-    if (newPassword !== confirmPassword) {
-      setError("Passwords do not match");
+    if (newPassword.length < 6) {
+      setError('Password must be at least 6 characters.');
       return;
     }
-    
+    if (newPassword !== confirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+    if (!otp || otp.length !== 6) {
+      setError('Enter the 6-digit verification code.');
+      return;
+    }
+
     setLoading(true);
     setError(null);
     try {
-      // Typically an API would have a specific reset-password endpoint
-      // Using /register as placeholder as we don't have the explicit reset API in view
-      const res = await fetch(`${AUTH_API}/register`, {
+      const res = await fetch(`${AUTH_API}/password-reset/verify`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: user.email, password: newPassword, otp })
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authHeader}`,
+        },
+        body: JSON.stringify({ otp, new_password: newPassword }),
       });
       const data = await res.json();
       if (res.ok) {
-        setSuccess("Password updated successfully!");
+        setSuccess('Password updated.');
         setMode('idle');
+        setOtp('');
+        setNewPassword('');
+        setConfirmPassword('');
       } else {
-        setError(data.detail || 'Failed to reset password');
+        setError(data.detail || 'Failed to update password.');
       }
-    } catch (err) {
-      setError('Network error resetting password');
+    } catch {
+      setError('Network error updating password.');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="account-settings-modal" style={{ display: 'flex' }}>
-      <div className="modal-header">
-        <div className="modal-title-box">
-          <div className="header-icon-box">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-          </div>
-          <div>
-            <h3 style={{ margin: 0, color: '#fff', fontSize: '17px', fontWeight: 700, letterSpacing: '-0.2px' }}>Account Settings</h3>
-            <p style={{ margin: '2px 0 0', color: '#a1a1aa', fontSize: '12px' }}>Manage credentials, security protocols, and preferences</p>
-          </div>
+    <dialog
+      ref={dialogRef}
+      className="dlg dlg-sm"
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onClick={handleDialogClick}
+      aria-labelledby="dlg-acct-title"
+    >
+      <div className="dlg-head">
+        <div>
+          <h2 className="t-head" id="dlg-acct-title">Account settings</h2>
+          <p className="t-small t-muted" style={{ marginTop: '2px' }}>
+            Session identity and password recovery
+          </p>
         </div>
-        <button type="button" className="modal-close-icon-btn" onClick={onClose} aria-label="Close">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
+          <Icon name="close" />
         </button>
       </div>
 
-      <div className="account-modal-body">
-        {/* User Profile Card */}
-        <div className="account-profile-card">
-          <div className="account-avatar-large">{user.email.charAt(0).toUpperCase()}</div>
-          <div className="account-details">
-            <h4>{user.email.split('@')[0]}</h4>
-            <p>{user.email}</p>
-            <div className="account-badge-row">
-              <span className="badge-tag layer3-tag">{user.role.toUpperCase()}</span>
-              <span className="account-status-pill"><span className="white-pulse-dot"></span> Active Session</span>
+      <div className="dlg-body stack-lg">
+        <div className="profile-box">
+          <span className="avatar">
+            {(user?.email ? user.email.split('@')[0].slice(0, 2) : 'U').toUpperCase()}
+          </span>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontWeight: 700, overflowWrap: 'anywhere' }}>{user?.email}</div>
+            <div className="row-wrap" style={{ marginTop: '4px' }}>
+              <span className="tag tag-pen">
+                {user?.role === 'admin' ? 'Administrator' : 'Member'}
+              </span>
+              <span className="status status-ok">Active session</span>
             </div>
           </div>
         </div>
 
-        {/* Security & Password Reset Section */}
-        <div className="account-section-card">
-          <div className="account-section-header">
-            <div className="section-icon-pill">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-            </div>
-            <div>
-              <h4 className="section-title">Password & Authentication</h4>
-              <p className="section-subtitle">Reset your account password with two-factor email OTP verification</p>
-            </div>
+        {error && (
+          <div className="field-error" role="alert">
+            <Icon name="warn" />
+            <span>{error}</span>
           </div>
+        )}
 
-          {success && (
-            <div className="auth-status-banner" style={{ borderLeftColor: '#10b981' }}>
-              <span style={{ color: '#10b981' }}>{success}</span>
+        {success && (
+          <div className="note-ok-box">
+            <Icon name="check" />
+            <span>{success}</span>
+          </div>
+        )}
+
+        <hr className="rule" />
+
+        {mode === 'idle' && (
+          <div className="row-between">
+            <div>
+              <div style={{ fontWeight: 600 }}>Password &amp; OTP sign-in</div>
+              <p className="t-small t-muted">
+                Reset your password via 6-digit email verification.
+              </p>
             </div>
-          )}
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                setMode('request_otp');
+                setError(null);
+                setSuccess(null);
+              }}
+            >
+              Change password
+            </button>
+          </div>
+        )}
 
-          {error && (
-            <div className="auth-status-banner" style={{ borderLeftColor: '#ef4444' }}>
-              <span style={{ color: '#ef4444' }}>{error}</span>
-            </div>
-          )}
-
-          {mode === 'idle' && (
-            <div className="auth-status-banner">
-              <div className="status-banner-left">
-                <div className="status-icon-check">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-                </div>
-                <div>
-                  <div className="status-banner-title">Password Configured</div>
-                  <div className="status-banner-desc">You can sign in with your password or one-time email OTP.</div>
-                </div>
-              </div>
-              <button type="button" className="change-pwd-btn" onClick={() => setMode('request_otp')}>
-                Change Password
+        {mode === 'request_otp' && (
+          <div className="stack-md">
+            <p className="t-small t-muted">
+              We will send a 6-digit verification code to <b>{user?.email}</b>.
+            </p>
+            <div className="row-end">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setMode('idle')}
+                disabled={loading}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={handleRequestOtp}
+                disabled={loading}
+              >
+                {loading ? 'Sending…' : 'Send code'}
               </button>
             </div>
-          )}
-
-          <div className="password-reset-flow-container">
-            {mode === 'request_otp' && (
-              <div className="reset-substep">
-                <p className="reset-prompt-text">
-                  To set a new password, click below to receive a secure 6-digit verification code at <strong>{user.email}</strong>.
-                </p>
-                <button type="button" className="admin-action-btn primary" style={{ width: 'auto' }} onClick={handleRequestOtp} disabled={loading}>
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/></svg>
-                  <span>{loading ? 'Sending...' : 'Request Verification Code (OTP)'}</span>
-                </button>
-                <button type="button" className="admin-action-btn secondary" style={{ marginLeft: '10px' }} onClick={() => setMode('idle')}>Cancel</button>
-              </div>
-            )}
-
-            {mode === 'reset_form' && (
-              <form className="reset-substep" autoComplete="off" onSubmit={handleSubmitReset}>
-                <div className="reset-notice-box">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ flexShrink: 0 }}><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-                  <span>A 6-digit verification code was dispatched to your email. Enter the code and your new password.</span>
-                </div>
-
-                <div className="form-group" style={{ marginTop: '14px' }}>
-                  <label htmlFor="accountResetOtp" className="chatgpt-label">6-Digit Verification Code</label>
-                  <div className="otp-input-with-action">
-                    <input type="text" id="accountResetOtp" maxLength="6" inputMode="numeric" placeholder="000000" className="chatgpt-input chatgpt-otp-field" required value={otp} onChange={e => setOtp(e.target.value.replace(/[^0-9]/g, ''))} disabled={loading} />
-                    <button type="button" className="otp-send-code-btn" onClick={handleRequestOtp} disabled={loading}>Resend code</button>
-                  </div>
-                </div>
-
-                <div className="form-group" style={{ marginTop: '12px' }}>
-                  <label htmlFor="accountResetNewPassword" className="chatgpt-label">New Password (min 6 characters)</label>
-                  <div className="input-focus-container">
-                    <input type={showNewPassword ? 'text' : 'password'} id="accountResetNewPassword" minLength="6" placeholder="Enter new password" className="chatgpt-input" required value={newPassword} onChange={e => setNewPassword(e.target.value)} disabled={loading} />
-                    <button type="button" className="password-toggle-btn" title="Toggle password visibility" onClick={() => setShowNewPassword(!showNewPassword)}>
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="form-group" style={{ marginTop: '12px' }}>
-                  <label htmlFor="accountResetConfirmPassword" className="chatgpt-label">Confirm New Password</label>
-                  <div className="input-focus-container">
-                    <input type={showConfirmPassword ? 'text' : 'password'} id="accountResetConfirmPassword" minLength="6" placeholder="Re-enter new password" className="chatgpt-input" required value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} disabled={loading} />
-                    <button type="button" className="password-toggle-btn" title="Toggle password visibility" onClick={() => setShowConfirmPassword(!showConfirmPassword)}>
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="modal-actions" style={{ marginTop: '18px' }}>
-                  <button type="button" className="admin-action-btn secondary" onClick={() => setMode('idle')} disabled={loading}>Cancel</button>
-                  <button type="submit" className="admin-action-btn primary" disabled={loading}>{loading ? 'Verifying...' : 'Verify Code & Update Password'}</button>
-                </div>
-              </form>
-            )}
           </div>
-        </div>
+        )}
+
+        {mode === 'reset_form' && (
+          <form onSubmit={handleSubmitReset} className="stack-md">
+            <div className="field">
+              <label htmlFor="accountResetOtp">6-digit code</label>
+              <input
+                type="text"
+                id="accountResetOtp"
+                className="input otp"
+                maxLength={6}
+                inputMode="numeric"
+                placeholder="000000"
+                value={otp}
+                onChange={(e) => setOtp(e.target.value.replace(/[^0-9]/g, ''))}
+                disabled={loading}
+                required
+                autoFocus
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="accountResetNewPassword">New password</label>
+              <div className="input-wrap">
+                <input
+                  type={showNewPassword ? 'text' : 'password'}
+                  id="accountResetNewPassword"
+                  className="input"
+                  minLength={6}
+                  placeholder="At least 6 characters"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  disabled={loading}
+                  required
+                />
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={showNewPassword ? 'Hide password' : 'Show password'}
+                  onClick={() => setShowNewPassword((v) => !v)}
+                >
+                  <Icon name={showNewPassword ? 'eye-off' : 'eye'} />
+                </button>
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="accountResetConfirmPassword">Confirm password</label>
+              <input
+                type={showNewPassword ? 'text' : 'password'}
+                id="accountResetConfirmPassword"
+                className="input"
+                minLength={6}
+                placeholder="Repeat new password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                disabled={loading}
+                required
+              />
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '4px' }}>
+              <button
+                type="button"
+                className="link-btn t-small"
+                onClick={handleRequestOtp}
+                disabled={loading}
+              >
+                Resend code
+              </button>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setMode('idle')}
+                  disabled={loading}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-sm"
+                  disabled={loading}
+                >
+                  {loading ? 'Updating…' : 'Update password'}
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
       </div>
-    </div>
+    </dialog>
   );
 }

@@ -1,0 +1,185 @@
+/* ==========================================================================
+   Collate — components (prefix-free here; scope with a wrapper when porting)
+   ========================================================================== */
+
+/* --- icons: 16px grid, 1.5 stroke, square caps (sharp, not Lucide-round) --- */
+.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:square;stroke-linejoin:miter}
+.i-lg{width:20px;height:20px}
+
+/* --- paper: a content sheet with a stacked-page edge, not a floating card --- */
+.paper{background:var(--sheet);border:1px solid var(--line);border-radius:var(--r-paper);
+  box-shadow:0 3px 0 -1px var(--paper-edge-1),0 4px 0 -1px var(--line)}
+.paper-flat{box-shadow:none}
+.rule-top{border-top:2px solid var(--ink)}
+.rule{border:0;border-top:1px solid var(--line);margin:0}
+
+/* --- buttons: pill = something you press --- */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:36px;padding:0 18px;border-radius:var(--r-pill);
+  border:1.5px solid var(--btn-edge);background:transparent;color:var(--ink);font-weight:600;font-size:var(--t-md);line-height:1;white-space:nowrap;
+  transition:background-color .12s,border-color .12s,color .12s;text-decoration:none}
+.btn:hover{background:var(--sunk)}
+.btn:active{transform:translateY(1px)}
+.btn-primary{background:var(--mark);border-color:var(--mark);color:var(--on-mark)}
+.btn-primary:hover{background:#FFD91A;border-color:#FFD91A}
+[data-theme="night"] .btn-primary:hover{background:#FFEE6B;border-color:#FFEE6B}
+.btn-quiet{border-color:transparent}
+.btn-quiet:hover{background:var(--sunk)}
+.btn-danger{border-color:var(--red);color:var(--red)}
+.btn-danger:hover{background:var(--red-wash)}
+.btn-sm{height:28px;padding:0 12px;font-size:var(--t-sm);gap:6px}
+.btn-block{width:100%;height:44px}
+.btn[disabled],.btn[aria-disabled="true"]{opacity:.42;cursor:not-allowed;transform:none}
+.icon-btn{display:inline-grid;place-items:center;width:32px;height:32px;border-radius:var(--r-pill);border:1.5px solid transparent;background:transparent;color:var(--ink-2)}
+.icon-btn:hover{background:var(--sunk);color:var(--ink)}
+.icon-btn.is-bordered{border-color:var(--line-strong)}
+
+/* --- segmented control: the selected option is the highlighted one --- */
+.seg{display:inline-flex;padding:2px;border:1.5px solid var(--btn-edge);border-radius:var(--r-pill);background:var(--sheet);gap:2px}
+.seg button{border:0;background:transparent;height:28px;padding:0 14px;border-radius:var(--r-pill);font-weight:600;font-size:var(--t-sm);color:var(--ink-2);white-space:nowrap}
+.seg button:hover{color:var(--ink)}
+.seg button[aria-pressed="true"],.seg button[aria-checked="true"]{background:var(--mark);color:var(--on-mark)}
+.seg button[disabled]{opacity:.45;cursor:not-allowed}
+.seg-block{display:flex}.seg-block button{flex:1}
+
+/* --- switch --- */
+.switch{position:relative;display:inline-block;width:44px;height:24px;flex:none}
+.switch input{position:absolute;inset:0;opacity:0;margin:0;cursor:pointer;z-index:1}
+.switch span{position:absolute;inset:0;border-radius:var(--r-pill);background:var(--line-strong);transition:background-color .15s}
+.switch span::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:var(--sheet);transition:transform .15s,background-color .15s}
+.switch input:checked+span{background:var(--ink)}
+.switch input:checked+span::after{transform:translateX(20px);background:var(--mark)}
+.switch input:focus-visible+span{outline:2px solid var(--pen);outline-offset:2px}
+
+/* --- fields: 6px = something you type in --- */
+.field{display:grid;gap:6px}
+.field>label,.field-label{font-weight:600;font-size:var(--t-sm);color:var(--ink-2)}
+.input,.select,.textarea{width:100%;min-height:42px;padding:9px 12px;border:1.5px solid var(--line-strong);border-radius:var(--r-field);background:var(--sheet);color:var(--ink);font-size:var(--t-md);line-height:1.4}
+.input::placeholder,.textarea::placeholder{color:var(--ink-3)}
+.input:hover,.select:hover,.textarea:hover{border-color:var(--ink-3)}
+.input:focus,.select:focus,.textarea:focus{outline:0;border-color:var(--pen);box-shadow:0 0 0 3px var(--pen-wash)}
+.input[disabled]{background:var(--sunk);color:var(--ink-3)}
+.select{appearance:none;padding-right:36px;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - 18px) 52%,calc(100% - 13px) 52%;background-size:5px 5px;background-repeat:no-repeat}
+.select-sm,.input-sm{min-height:32px;padding:4px 10px;font-size:var(--t-sm)}
+.select-sm{padding-right:30px;background-position:calc(100% - 15px) 52%,calc(100% - 10px) 52%}
+.input-wrap{position:relative}.input-wrap .input{padding-right:44px}
+.input-wrap .icon-btn{position:absolute;right:4px;top:5px}
+.search{position:relative}.search .i{position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--ink-3);pointer-events:none}
+.search .input{padding-left:36px}
+.field-error{display:flex;gap:8px;align-items:flex-start;padding:10px 12px;border:1.5px solid var(--red);border-radius:var(--r-field);background:var(--red-wash);color:var(--ink);font-size:var(--t-sm)}
+.field-error .i{color:var(--red);margin-top:1px}
+/* code entry: one real input, drawn as six slots */
+.otp{letter-spacing:.62em;font-family:var(--f-code);font-size:24px;text-align:left;padding-left:19px;min-height:54px;
+  background-image:repeating-linear-gradient(90deg,transparent 0 calc(1ch + .62em - 2px),var(--line-strong) calc(1ch + .62em - 2px) calc(1ch + .62em));background-size:calc(6*(1ch + .62em)) 2px;background-position:19px calc(100% - 10px);background-repeat:no-repeat}
+
+/* --- tags: small labels, sentence case --- */
+.tag{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:3px;background:var(--sunk);color:var(--ink-2);font-weight:600;font-size:var(--t-xs);white-space:nowrap}
+.tag-mark{background:var(--mark-wash);color:var(--ink)}
+[data-theme="night"] .tag-mark{color:#FFF3A0}
+.tag-pen{background:var(--pen-wash);color:var(--pen)}
+.tag-red{background:var(--red-wash);color:var(--red)}
+.tag-ink{background:var(--ink);color:var(--sheet)}
+.badge{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:3px;font-weight:700;font-stretch:125%;font-size:var(--t-sm);background:var(--ink);color:var(--sheet)}
+.badge-b{background:var(--pen);color:#fff}
+[data-theme="night"] .badge-b{background:var(--pen);color:#0B1128}
+
+/* --- status: a shape AND a word, never colour alone --- */
+.status{display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:var(--t-sm)}
+.status::before{content:"";width:10px;height:10px;flex:none;border:1.5px solid var(--ink)}
+.status-ok::before{background:var(--ink)}
+.status-warn::before{background:linear-gradient(90deg,var(--ink) 50%,transparent 50%)}
+.status-err{color:var(--red)}.status-err::before{background:var(--red);border-color:var(--red);transform:rotate(45deg) scale(.9)}
+.status-idle{color:var(--ink-3)}.status-idle::before{border-style:dashed;border-color:var(--ink-3)}
+.status-pend::before{border-color:var(--pen);animation:blink 1s steps(2) infinite}
+@keyframes blink{50%{background:var(--pen)}}
+
+/* --- table: ruled, numbers right-aligned --- */
+.table-wrap{overflow-x:auto}
+.tbl{width:100%;border-collapse:collapse;font-size:var(--t-md)}
+.tbl th{text-align:left;font-weight:600;font-size:var(--t-xs);color:var(--ink-3);padding:10px 16px;border-bottom:1.5px solid var(--ink);white-space:nowrap}
+.tbl td{padding:12px 16px;border-bottom:1px solid var(--line);vertical-align:middle;white-space:nowrap}
+.tbl td.wrap{white-space:normal}
+.tbl tbody tr:hover td{background:var(--sunk)}
+.tbl .num{text-align:right}
+.tbl .trunc{max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tbl .code{color:var(--ink-2);font-size:var(--t-xs)}
+.tbl-empty td{padding:40px 16px;text-align:center;color:var(--ink-2)}
+
+/* --- confidence ruler: a scale with a marker, not a ring or a bar --- */
+.ruler{--v:50;display:grid;gap:4px}
+.ruler-track{position:relative;height:24px;border-bottom:1.5px solid var(--ink)}
+.ruler-track::before{content:"";position:absolute;left:0;bottom:0;height:8px;width:calc(var(--v)*1%);background:var(--mark)}
+.ruler-track::after{content:"";position:absolute;inset:0;background:
+  repeating-linear-gradient(90deg,var(--ink-3) 0 1px,transparent 1px 10%) bottom/100% 10px no-repeat,
+  repeating-linear-gradient(90deg,var(--line-strong) 0 1px,transparent 1px 2%) bottom/100% 5px no-repeat}
+.ruler-mark{position:absolute;bottom:0;left:calc(var(--v)*1%);width:2px;height:24px;background:var(--ink);transform:translateX(-1px);z-index:1}
+.ruler-mark::before{content:"";position:absolute;top:-1px;left:-4px;width:10px;height:6px;background:var(--ink);clip-path:polygon(0 0,100% 0,50% 100%)}
+.ruler-scale{display:flex;justify-content:space-between;font-size:11px;color:var(--ink-3)}
+
+/* --- split bar: shares of a whole, with a gap between segments --- */
+.split{display:flex;gap:3px;height:14px}
+.split>i{display:block;min-width:3px;background:var(--ink)}
+.split>i.s-b{background:var(--pen)}
+.split>i.s-tie{background:var(--line-strong)}
+.split-key{display:flex;gap:16px;flex-wrap:wrap;margin-top:8px;font-size:var(--t-sm);color:var(--ink-2)}
+.split-key span::before{content:"";display:inline-block;width:10px;height:10px;margin-right:6px;background:var(--ink);vertical-align:-1px}
+.split-key .k-b::before{background:var(--pen)}.split-key .k-tie::before{background:var(--line-strong)}
+
+/* --- evidence marks --- */
+.s{border-radius:2px;transition:background-color .12s}
+.s.is-hl{background:var(--mark);color:var(--on-mark);box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.cite{font-family:var(--f-ui);font-size:.68em;font-weight:700;vertical-align:.42em;line-height:0;margin-left:3px;white-space:nowrap}
+.cite a{display:inline-block;min-width:1.6em;padding:.22em .3em;margin:0 1px;text-align:center;text-decoration:none;line-height:1;border-radius:3px;background:var(--pen-wash);color:var(--pen)}
+.cite a:hover,.cite a.is-hl{background:var(--mark);color:var(--on-mark)}
+
+/* --- dialog (native <dialog>: focus trap + Esc for free) --- */
+dialog.dlg{padding:0;border:1px solid var(--line-strong);border-radius:var(--r-paper);background:var(--sheet);color:var(--ink);max-width:min(920px,calc(100vw - 32px));width:100%;max-height:calc(100vh - 48px);box-shadow:0 18px 40px -12px rgba(11,17,40,.45)}
+dialog.dlg::backdrop{background:rgba(11,17,40,.55)}
+dialog.dlg[open]{display:flex;flex-direction:column}
+.dlg-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:20px 24px 16px;border-bottom:1.5px solid var(--ink)}
+.dlg-body{padding:20px 24px;overflow:auto}
+.dlg-foot{display:flex;justify-content:flex-end;gap:8px;padding:16px 24px;border-top:1px solid var(--line)}
+.dlg-sm{max-width:440px}
+
+/* --- toast --- */
+.toast{position:fixed;right:24px;bottom:24px;z-index:50;display:flex;align-items:center;gap:10px;padding:12px 16px;background:var(--ink);color:var(--sheet);border-radius:var(--r-paper);font-weight:600;font-size:var(--t-sm);
+  animation:toast-in .22s cubic-bezier(.2,.8,.2,1)}
+[data-theme="night"] .toast{background:var(--mark);color:var(--on-mark)}
+@keyframes toast-in{from{transform:translateY(8px);opacity:0}}
+
+/* --- menu --- */
+.menu{position:relative}
+.menu-panel{position:absolute;right:0;top:calc(100% + 8px);z-index:20;min-width:240px;padding:6px;background:var(--sheet);border:1px solid var(--line-strong);border-radius:var(--r-paper);box-shadow:0 14px 30px -12px rgba(11,17,40,.4)}
+.menu-who{padding:10px 12px 12px;border-bottom:1px solid var(--line);margin-bottom:6px}
+.menu-item{display:flex;align-items:center;gap:10px;width:100%;padding:9px 12px;border:0;background:transparent;border-radius:3px;text-align:left;font-weight:600;font-size:var(--t-sm)}
+.menu-item:hover{background:var(--sunk)}
+
+/* --- avatar --- */
+.avatar{display:inline-grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--ink);color:var(--sheet);font-weight:700;font-size:var(--t-xs);border:0}
+[data-theme="night"] .avatar{background:var(--mark);color:var(--on-mark)}
+
+/* --- sparkline of recent checks --- */
+.spark{display:inline-flex;align-items:flex-end;gap:2px;height:22px}
+.spark i{display:block;width:5px;background:var(--line-strong);min-height:2px}
+.spark i:last-child{background:var(--ink)}
+.spark i.is-bad{background:var(--red)}
+
+/* --- loading: two lanes, because two pipelines run in parallel --- */
+.lanes{display:grid;gap:14px;padding:20px 24px}
+.lane{display:grid;grid-template-columns:28px 1fr auto;gap:12px;align-items:center}
+.lane-track{position:relative;height:6px;background:var(--sunk);overflow:hidden;border-radius:1px}
+.lane-track::after{content:"";position:absolute;top:0;bottom:0;width:22%;background:var(--ink);animation:shuttle 1.4s cubic-bezier(.5,0,.5,1) infinite}
+.lane-b .lane-track::after{background:var(--pen);animation-duration:1.9s}
+.lane.is-done .lane-track::after{animation:none;width:100%;left:0}
+@keyframes shuttle{from{left:-22%}to{left:100%}}
+.lane-time{font-size:var(--t-sm);color:var(--ink-2);min-width:7ch;text-align:right}
+.lane-note{grid-column:2/4;margin-top:-6px;font-size:var(--t-xs);color:var(--ink-3)}
+
+/* --- the lock stamp: confirms an action that can't be undone --- */
+.stamp{position:absolute;right:20px;top:64px;z-index:3;display:grid;gap:2px;justify-items:center;padding:6px 14px 7px;border:3px solid var(--pen);border-radius:4px;color:var(--pen);
+  font-weight:800;font-stretch:125%;font-size:18px;letter-spacing:.14em;text-transform:uppercase;transform:rotate(-7deg);mix-blend-mode:multiply;pointer-events:none;
+  animation:stamp .32s cubic-bezier(.2,1.5,.4,1) both}
+[data-theme="night"] .stamp{mix-blend-mode:normal;background:var(--sheet)}
+.stamp small{font-size:10px;letter-spacing:.06em;font-weight:600;font-stretch:100%;text-transform:none}
+@keyframes stamp{0%{transform:rotate(-16deg) scale(1.9);opacity:0}60%{opacity:1}100%{transform:rotate(-7deg) scale(1);opacity:1}}
+.thunk{animation:thunk .2s ease-out .22s}
+@keyframes thunk{40%{transform:translateY(2px)}}

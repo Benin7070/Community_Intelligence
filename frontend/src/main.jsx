@@ -1,7 +1,10 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import '@xyflow/react/dist/style.css';
+import './css/tokens.css';
+import './css/components.css';
+import './css/views.css';
 import App from './App.jsx';
-import './style.css';
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>

@@ -1,24 +1,97 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Maximize2, X, Loader2 } from 'lucide-react';
 import { API_ROOT } from '../../config';
+import { usePipeline } from '../../context/PipelineContext';
+import { useTheme } from '../../context/ThemeContext';
+import Icon from '../common/Icon';
+import EvidenceTraceModal from './EvidenceTraceModal';
+import { buildCollation, tokenize, tokenOverlap } from '../../utils/collate';
 
-export default function ChatTurnItem({ message, onSelectPreference, onLockPreference, currentUser }) {
-  const [expandedContent, setExpandedContent] = useState(null);
-  const { id, chatId, messageId, query, competitorModel, timestamp, loading, data, error, votedPreference, isLocked } = message;
+function shortModelLabel(model) {
+  if (!model) return 'GPT-4o';
+  if (model.includes('claude')) return 'Claude 3.5 Sonnet';
+  if (model.includes('gemini')) return 'Gemini 1.5 Pro';
+  if (model.includes('gpt-4o-mini')) return 'GPT-4o mini';
+  if (model.includes('gpt-4o')) return 'GPT-4o';
+  return model;
+}
+
+function formatLatencySec(ms) {
+  const val = Number(ms);
+  if (!Number.isFinite(val) || val <= 0) return '—';
+  return `${(val / 1000).toFixed(2)} s`;
+}
+
+function extractNodeText(children) {
+  if (typeof children === 'string' || typeof children === 'number') {
+    return String(children);
+  }
+  if (Array.isArray(children)) {
+    return children.map(extractNodeText).join(' ');
+  }
+  if (React.isValidElement(children) && children.props?.children) {
+    return extractNodeText(children.props.children);
+  }
+  return '';
+}
+
+export default function ChatTurnItem({
+  message,
+  index = 0,
+  isLatest = false,
+  onSelectPreference,
+  onLockPreference,
+  onRetryQuery,
+}) {
+  const { stages } = usePipeline();
+  const { showToast } = useTheme();
+  const {
+    id,
+    chatId,
+    messageId,
+    query,
+    competitorModel,
+    timestamp,
+    loading,
+    data,
+    error,
+    votedPreference,
+    isLocked,
+  } = message;
 
   const [localData, setLocalData] = useState(data);
   const [isFetchingR2, setIsFetchingR2] = useState(false);
   const [fetchError, setFetchError] = useState(null);
   const [retryTick, setRetryTick] = useState(0);
+  const [layout, setLayout] = useState('split'); // 'split' | 'collated'
+  const [expandedTurn, setExpandedTurn] = useState(false);
+  const [hoveredClaimIdx, setHoveredClaimIdx] = useState(null);
+  const [flashedIdx, setFlashedIdx] = useState(null);
+  const [expandedAnswer, setExpandedAnswer] = useState(null);
+  const [traceOpen, setTraceOpen] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const dialogRef = useRef(null);
+
+  // Elapsed counter during active loading
+  useEffect(() => {
+    if (!loading) {
+      setElapsedMs(0);
+      return undefined;
+    }
+    const start = performance.now();
+    const timer = setInterval(() => {
+      setElapsedMs(performance.now() - start);
+    }, 100);
+    return () => clearInterval(timer);
+  }, [loading]);
 
   // Lazy load R2 JSON for historical chats with timeout & 404 error handling
   useEffect(() => {
     if (data) {
-      setLocalData(data); // Sync if pipeline provides data live
+      setLocalData(data);
       setFetchError(null);
-      return;
+      return undefined;
     }
 
     if (!localData && message.r2_url) {
@@ -33,9 +106,8 @@ export default function ChatTurnItem({ message, onSelectPreference, onLockPrefer
       setFetchError(null);
 
       const token = localStorage.getItem('auth_token');
-      const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
 
-      // If it's a backend relative route, prefix with API_ROOT, else use as is
       let fetchUrl = message.r2_url;
       if (fetchUrl.startsWith('/api')) {
         fetchUrl = `${API_ROOT}${fetchUrl}`;
@@ -49,28 +121,25 @@ export default function ChatTurnItem({ message, onSelectPreference, onLockPrefer
               const errJson = await res.json();
               detail = errJson?.detail ? ` (${errJson.detail})` : '';
             } catch {
-              // ignore non-JSON error body
+              // ignore non-JSON body
             }
             if (res.status === 404) {
-              throw new Error(`Response payload not found (404)${detail}.`);
+              throw new Error(`Saved response payload not found (404)${detail}.`);
             }
             throw new Error(`Failed to load response payload (HTTP ${res.status})${detail}.`);
           }
           return res.json();
         })
-        .then(json => {
+        .then((json) => {
           setLocalData(json);
           setFetchError(null);
           setIsFetchingR2(false);
         })
-        .catch(err => {
-          if (err.name === 'AbortError' && !didTimeout) {
-            return; // Component unmounted or dependency changed
-          }
+        .catch((err) => {
+          if (err.name === 'AbortError' && !didTimeout) return;
           const msg = didTimeout
             ? 'Request timed out while loading saved response (10s).'
             : (err.message || 'Failed to load saved response.');
-          console.error('Failed to fetch R2 payload:', err);
           setFetchError(msg);
           setIsFetchingR2(false);
         })
@@ -83,693 +152,779 @@ export default function ChatTurnItem({ message, onSelectPreference, onLockPrefer
         controller.abort();
       };
     }
+    return undefined;
   }, [data, localData, message.r2_url, retryTick]);
 
-  const primaryCluster = (localData?.consensus_clusters && localData.consensus_clusters[0]) || null;
-  const confidence = primaryCluster ? primaryCluster.confidence_score : 0.88;
-  const status = primaryCluster ? primaryCluster.status : 'supported';
-  const confidencePercent = (confidence * 100).toFixed(0);
+  // Native <dialog> open/close sync for full answer view
+  useEffect(() => {
+    const dlg = dialogRef.current;
+    if (!dlg) return;
+    if (expandedAnswer && !dlg.open) {
+      dlg.showModal();
+    } else if (!expandedAnswer && dlg.open) {
+      dlg.close();
+    }
+  }, [expandedAnswer]);
 
-  const compModel = localData?.competitor_model || competitorModel || 'OpenAI (GPT-4o-mini)';
-  const compLatency = localData?.competitor_latency_ms || 780;
+  const clusters = localData?.consensus_clusters || [];
+  const primaryCluster = clusters[0] || null;
+  const rawConfidence = primaryCluster?.confidence_score ?? primaryCluster?.uncertainty?.confidence_score ?? 0.88;
+  const confidencePercent = Math.max(0, Math.min(100, Math.round(rawConfidence * 100)));
+  const clusterStatus = primaryCluster?.status || 'supported';
+  const abstained = clusterStatus === 'abstain' || primaryCluster?.uncertainty?.abstention_flag;
+
+  const compModel = localData?.competitor_model || competitorModel || 'gpt-4o';
+  const compLatency = localData?.competitor_latency_ms || 0;
   const compTokens = localData?.competitor_token_usage || 0;
-  const ciLatency = localData?.ci_latency_ms || 1120;
+  const ciLatency = localData?.ci_latency_ms || 0;
   const ciTokens = localData?.ci_token_usage || 0;
+
+  const answerAText = localData?.chatgpt_response || '';
+  const answerBText = localData?.detailed_synthesis || localData?.headline_answer || '';
+
+  // Flatten claims joined with their real Evidence weights from consensus_clusters
+  const evidenceItems = useMemo(() => {
+    const items = [];
+    const seen = new Set();
+    clusters.forEach((cluster) => {
+      const evByClaim = new Map();
+      (cluster.evidence || []).forEach((ev) => {
+        if (ev.claim_id && !evByClaim.has(ev.claim_id)) {
+          evByClaim.set(ev.claim_id, ev);
+        }
+      });
+      (cluster.claims || []).forEach((c) => {
+        if (!c.text || seen.has(c.text)) return;
+        seen.add(c.text);
+        const ev = evByClaim.get(c.claim_id);
+        items.push({
+          id: c.claim_id || `c_${items.length}`,
+          text: c.text,
+          platform: c.platform || ev?.platform || 'Community',
+          relationship: ev?.relationship || null,
+          credibility: ev?.credibility_weight ?? null,
+          independence: ev?.independence_score ?? null,
+          tokens: tokenize(c.text),
+        });
+      });
+    });
+    return items.slice(0, 6);
+  }, [clusters]);
+
+  const collation = useMemo(() => {
+    if (layout !== 'collated' || !answerAText || !answerBText) return null;
+    return buildCollation(answerAText, answerBText, evidenceItems);
+  }, [layout, answerAText, answerBText, evidenceItems]);
 
   const isCiVoted = votedPreference === 'ci_pipeline';
   const isCompetitorVoted = votedPreference === 'competitor' || votedPreference === 'chatgpt';
   const isTieVoted = votedPreference === 'tie';
 
+  const shortChoiceLabel = isCiVoted ? 'B' : isCompetitorVoted ? 'A' : isTieVoted ? 'Equal' : 'Recorded';
+  const longChoiceLabel = isCiVoted
+    ? 'answer B'
+    : isCompetitorVoted
+      ? 'answer A'
+      : 'equal';
+
   const handleVote = (choice) => {
     if (isLocked) return;
-    if (onSelectPreference) {
-      onSelectPreference(id, choice);
-    }
+    onSelectPreference?.(id, choice);
   };
 
   const handleLock = () => {
-    if (onLockPreference) {
-      const currentChoice = votedPreference || 'ci_pipeline';
-      onLockPreference(id, currentChoice, true);
-    }
+    if (isLocked || !votedPreference) return;
+    onLockPreference?.(id, votedPreference, true);
+    showToast('Choice locked');
   };
 
-  return (
-    <div className="chat-turn-container" style={{ display: 'flex', flexDirection: 'column', gap: '16px', marginBottom: '32px' }}>
-      
-      {/* 1. User Message Bubble */}
-      <div className="user-message-row" style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', alignItems: 'flex-start' }}>
-        <div
-          className="user-bubble glass-card"
-          style={{
-            maxWidth: '75%',
-            background: 'rgba(255, 255, 255, 0.09)',
-            border: '1px solid rgba(255, 255, 255, 0.2)',
-            borderRadius: '16px 16px 4px 16px',
-            padding: '14px 18px',
-            color: '#ffffff',
-            fontSize: '14.5px',
-            lineHeight: 1.5,
-            boxShadow: '0 4px 20px rgba(0,0,0,0.4)'
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', gap: '16px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span style={{ fontSize: '11px', fontWeight: 600, color: '#38bdf8', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                You
-              </span>
-              {chatId && (
-                <span style={{ fontSize: '10px', color: '#71717a', background: 'rgba(255,255,255,0.06)', padding: '1px 6px', borderRadius: '4px', fontFamily: 'JetBrains Mono' }}>
-                  {chatId.slice(0, 10)} : {messageId ? messageId.slice(0, 8) : id.slice(0, 8)}
-                </span>
-              )}
-            </div>
-            <span style={{ fontSize: '11px', color: '#a1a1aa' }}>{timestamp}</span>
-          </div>
-          <p style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{query}</p>
-        </div>
+  const jumpToEvidence = (cIdx) => {
+    setHoveredClaimIdx(cIdx);
+    setFlashedIdx(cIdx);
+    const el = document.getElementById(`evid-${id}-${cIdx}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      el.focus({ preventScroll: true });
+    }
+    setTimeout(() => {
+      setFlashedIdx((curr) => (curr === cIdx ? null : curr));
+    }, 950);
+  };
 
-        <div
-          className="user-avatar-circle"
-          style={{
-            width: '36px',
-            height: '36px',
-            borderRadius: '50%',
-            background: '#ffffff',
-            color: '#000000',
-            fontWeight: 700,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            fontSize: '13px',
-            flexShrink: 0
-          }}
-        >
-          {currentUser?.email ? currentUser.email.charAt(0).toUpperCase() : 'U'}
-        </div>
-      </div>
+  const getActivePipelineNote = () => {
+    const activeStage = stages?.find((s) => s.status === 'active');
+    if (activeStage) return `${activeStage.title}: ${activeStage.desc}`;
+    if (elapsedMs > 4500) return 'Scoring claims and calibrating confidence';
+    if (elapsedMs > 1800) return 'Reading community threads across platforms';
+    return 'Querying Stack Overflow, GitHub, and Reddit';
+  };
 
-      {/* 2. Loading State */}
-      {loading && !error && !fetchError && (
-        <div
-          className="glass-card dual-loading-box"
-          style={{
-            padding: '30px',
-            borderRadius: '16px',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '14px',
-            background: 'rgba(18, 18, 20, 0.85)',
-            border: '1px solid rgba(255, 255, 255, 0.1)'
-          }}
-        >
-          <div className="placeholder-icon" style={{ animation: 'spin 1.5s linear infinite', color: '#38bdf8' }}>
-            <svg width="34" height="34" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-            </svg>
+  // Custom Markdown renderers for Answer B to link paragraphs to matching claims
+  const answerBMarkdownComponents = useMemo(() => {
+    const renderLinkedBlock = (Tag) =>
+      function LinkedBlock({ children }) {
+        const blockText = extractNodeText(children);
+        const blockTokens = tokenize(blockText);
+        const matchingIndices = [];
+        evidenceItems.forEach((ev, idx) => {
+          if (tokenOverlap(ev.tokens, blockTokens) >= 0.28) {
+            matchingIndices.push(idx);
+          }
+        });
+        const isHighlighted =
+          hoveredClaimIdx !== null && matchingIndices.includes(hoveredClaimIdx);
+
+        return (
+          <Tag
+            className={matchingIndices.length > 0 ? `s ${isHighlighted ? 'is-hl' : ''}` : undefined}
+            tabIndex={matchingIndices.length > 0 ? 0 : undefined}
+            onMouseEnter={
+              matchingIndices.length > 0 ? () => setHoveredClaimIdx(matchingIndices[0]) : undefined
+            }
+            onMouseLeave={
+              matchingIndices.length > 0 ? () => setHoveredClaimIdx(null) : undefined
+            }
+            onFocus={
+              matchingIndices.length > 0 ? () => setHoveredClaimIdx(matchingIndices[0]) : undefined
+            }
+            onBlur={matchingIndices.length > 0 ? () => setHoveredClaimIdx(null) : undefined}
+          >
+            {children}
+            {matchingIndices.length > 0 && (
+              <sup className="cite">
+                {matchingIndices.slice(0, 3).map((cIdx) => (
+                  <a
+                    key={cIdx}
+                    href={`#evid-${id}-${cIdx}`}
+                    className={hoveredClaimIdx === cIdx ? 'is-hl' : undefined}
+                    onMouseEnter={(e) => {
+                      e.stopPropagation();
+                      setHoveredClaimIdx(cIdx);
+                    }}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      jumpToEvidence(cIdx);
+                    }}
+                  >
+                    {cIdx + 1}
+                  </a>
+                ))}
+              </sup>
+            )}
+          </Tag>
+        );
+      };
+
+    return {
+      a: ({ node, ...props }) => <a target="_blank" rel="noopener noreferrer" {...props} />,
+      p: renderLinkedBlock('p'),
+      li: renderLinkedBlock('li'),
+    };
+  }, [evidenceItems, hoveredClaimIdx, id]);
+
+  // Collapsible summary card for previously locked turns
+  if (!loading && !error && !fetchError && localData && isLocked && !isLatest && !expandedTurn) {
+    return (
+      <article className="turn">
+        <div className="paper turn-done">
+          <div>
+            <h2 className="q-text">{query}</h2>
+            <p className="t-small t-dim" style={{ marginTop: '6px' }}>
+              Question {index + 1}. You chose {longChoiceLabel} and locked it
+              {timestamp ? ` at ${timestamp}` : ''}.
+            </p>
           </div>
-          <div style={{ textAlign: 'center' }}>
-            <strong style={{ fontSize: '14.5px', color: '#ffffff', display: 'block', marginBottom: '4px' }}>
-              Executing Dual-Pipeline Synthesis...
-            </strong>
-            <span style={{ fontSize: '12.5px', color: '#a1a1aa' }}>
-              Querying {compModel} in parallel with 6-Layer Community Evidence grounding.
+          <div className="row-wrap">
+            <span className="tag tag-ink">
+              <Icon name="lock" />
+              <span>Locked: {shortChoiceLabel}</span>
             </span>
-          </div>
-        </div>
-      )}
-
-      {/* 3. Error State (Synthesis or Historical Payload Fetch Error) */}
-      {(error || fetchError) && !loading && !isFetchingR2 && (
-        <div
-          className="chatgpt-alert-box"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '12px',
-            padding: '14px 18px',
-            background: 'rgba(239, 68, 68, 0.1)',
-            border: '1px solid rgba(239, 68, 68, 0.3)',
-            borderRadius: '12px',
-            color: '#ef4444'
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ flexShrink: 0 }}>
-              <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
-            </svg>
-            <div>
-              <strong>{error ? 'Synthesis Error:' : 'Load Error:'}</strong> {error || fetchError}
-            </div>
-          </div>
-          {fetchError && !error && (
             <button
               type="button"
-              onClick={() => setRetryTick(t => t + 1)}
-              style={{
-                background: 'rgba(239, 68, 68, 0.18)',
-                border: '1px solid rgba(239, 68, 68, 0.45)',
-                color: '#fca5a5',
-                padding: '5px 12px',
-                borderRadius: '8px',
-                fontSize: '12px',
-                fontWeight: 600,
-                cursor: 'pointer',
-                flexShrink: 0
-              }}
+              className="btn btn-sm"
+              onClick={() => setTraceOpen(true)}
             >
-              Retry
+              <Icon name="flow" />
+              <span>Trace</span>
             </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setExpandedTurn(true)}
+            >
+              Review
+            </button>
+          </div>
+        </div>
+        <EvidenceTraceModal
+        open={traceOpen}
+        onClose={() => setTraceOpen(false)}
+        data={localData}
+        query={query}
+      />
+    </article>
+    );
+  }
+
+  const canCollate = Boolean(answerAText && answerBText);
+
+  return (
+    <article className="turn" data-layout={layout}>
+      <header className="turn-q">
+        <h2 className="q-text">{query}</h2>
+        <div className="q-meta">
+          <span>Question {index + 1}</span>
+          {chatId && (
+            <span className="code">
+              {chatId.slice(0, 8)} / {(messageId || id).slice(0, 6)}
+            </span>
+          )}
+          {timestamp && <time>{timestamp}</time>}
+        </div>
+      </header>
+
+      {/* Parallel Loading Lanes */}
+      {(loading || isFetchingR2) && !error && !fetchError && (
+        <div className="paper lanes" role="status" aria-live="polite">
+          {loading ? (
+            <>
+              <div className="lane lane-a">
+                <span className="badge">A</span>
+                <div className="lane-track" />
+                <span className="lane-time">{(elapsedMs / 1000).toFixed(2)} s</span>
+                <span className="lane-note">
+                  {shortModelLabel(compModel)} is answering from model knowledge
+                </span>
+              </div>
+              <div className="lane lane-b">
+                <span className="badge badge-b">B</span>
+                <div className="lane-track" />
+                <span className="lane-time">{(elapsedMs / 1000).toFixed(2)} s</span>
+                <span className="lane-note">{getActivePipelineNote()}</span>
+              </div>
+            </>
+          ) : (
+            <div className="lane lane-b">
+              <span className="badge badge-b">B</span>
+              <div className="lane-track" />
+              <span className="lane-time">Loading</span>
+              <span className="lane-note">Loading saved response payload…</span>
+            </div>
           )}
         </div>
       )}
 
-      {/* 2.5 R2 Loading State (Sliding Window Fetch) */}
-      {isFetchingR2 && (
-        <div style={{ padding: '20px', display: 'flex', justifyContent: 'center', color: '#a1a1aa' }}>
-          <Loader2 className="spinner" size={24} style={{ animation: 'spin 1s linear infinite' }} />
+      {/* Error State (Pipeline or Saved R2 Fetch) */}
+      {(error || fetchError) && !loading && !isFetchingR2 && (
+        <div className="banner-err" role="alert">
+          <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
+            <Icon name="warn" size="lg" />
+            <div>
+              <div className="t-sub">{error ? 'Pipeline error' : 'Could not load saved response'}</div>
+              <p className="t-small" style={{ marginTop: '4px' }}>
+                {error || fetchError}
+              </p>
+            </div>
+          </div>
+          {fetchError && !error ? (
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              onClick={() => setRetryTick((t) => t + 1)}
+            >
+              <Icon name="refresh" />
+              <span>Retry</span>
+            </button>
+          ) : onRetryQuery ? (
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              onClick={() => onRetryQuery(query)}
+            >
+              <Icon name="refresh" />
+              <span>Run again</span>
+            </button>
+          ) : null}
         </div>
       )}
 
-      {/* 4. Side-by-Side Comparative Responses */}
-      {!loading && !error && localData && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          
-          <div
-            className="comparison-grid"
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))',
-              gap: '20px',
-              alignItems: 'start'
-            }}
-          >
-            {/* Model A: Competitor LLM Baseline */}
-            <div
-              className={`glass-card response-card ${isCompetitorVoted ? 'voted-best' : ''}`}
-              style={{
-                borderRadius: '16px',
-                padding: '20px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '14px',
-                background: isCompetitorVoted ? 'rgba(16, 185, 129, 0.05)' : 'rgba(18, 18, 20, 0.85)',
-                border: isCompetitorVoted ? '2px solid #10b981' : '1px solid rgba(255, 255, 255, 0.12)',
-                position: 'relative',
-                transition: 'all 0.25s ease'
-              }}
+      {/* Results */}
+      {!loading && !error && !isFetchingR2 && localData && (
+        <>
+          <div className="turn-tools">
+            {isLocked && expandedTurn && !isLatest && (
+              <button
+                type="button"
+                className="btn btn-sm btn-quiet"
+                onClick={() => setExpandedTurn(false)}
+              >
+                Collapse turn
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setTraceOpen(true)}
             >
-              {isCompetitorVoted && (
-                <div
-                  style={{
-                    position: 'absolute',
-                    top: '-11px',
-                    left: '20px',
-                    background: '#10b981',
-                    color: '#000000',
-                    fontSize: '11px',
-                    fontWeight: 700,
-                    padding: '2px 10px',
-                    borderRadius: '12px',
-                    letterSpacing: '0.5px'
-                  }}
-                >
-                  ✓ {isLocked ? '🔒 LOCKED PREFERRED' : 'VOTED BETTER RESPONSE'}
+              <Icon name="flow" />
+              <span>Inspect trace</span>
+            </button>
+            <div className="seg" role="group" aria-label="Comparison layout">
+              <button
+                type="button"
+                aria-pressed={layout === 'split'}
+                onClick={() => setLayout('split')}
+              >
+                Side by side
+              </button>
+              <button
+                type="button"
+                aria-pressed={layout === 'collated'}
+                disabled={!canCollate}
+                title={canCollate ? 'Compare sentences side-by-side in one sheet' : 'Requires both responses'}
+                onClick={() => setLayout('collated')}
+              >
+                Collated
+              </button>
+            </div>
+          </div>
+
+          <div className="pair">
+            {/* Answer A: Baseline */}
+            <section
+              className={[
+                'paper',
+                'answer',
+                'enter',
+                isCompetitorVoted && !isLocked ? 'is-picked' : '',
+                isCompetitorVoted && isLocked ? 'is-locked thunk' : '',
+              ]
+                .filter(Boolean)
+                .join(' ')}
+              aria-labelledby={`ans-a-${id}`}
+            >
+              {isCompetitorVoted && isLocked && (
+                <div className="stamp">
+                  Locked
+                  <small>{timestamp || 'Saved'}</small>
                 </div>
               )}
-
-              {/* Card Header */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: '12px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <div style={{ width: '32px', height: '32px', borderRadius: '8px', background: 'rgba(16, 185, 129, 0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#10b981' }}>
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <circle cx="12" cy="12" r="10"/><path d="M8 12h8"/><path d="M12 8v8"/>
-                    </svg>
-                  </div>
-                  <div>
-                    <h4 style={{ margin: 0, fontSize: '14px', fontWeight: 600, color: '#ffffff' }}>{compModel}</h4>
-                    <span style={{ fontSize: '11px', color: '#a1a1aa' }}>Standard LLM Baseline</span>
-                  </div>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span
-                    className="latency-chip"
-                    style={{
-                      fontSize: '11px',
-                      color: '#10b981',
-                      background: 'rgba(16, 185, 129, 0.1)',
-                      border: '1px solid rgba(16, 185, 129, 0.25)',
-                      padding: '2px 8px',
-                      borderRadius: '6px',
-                      fontFamily: 'JetBrains Mono',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '4px'
-                    }}
-                  >
-                    <span>⚡</span> {compLatency} ms
+              <header className="ans-head">
+                <span className="badge">A</span>
+                <span className="ans-name" id={`ans-a-${id}`}>Baseline</span>
+                <span className="ans-model">{shortModelLabel(compModel)}</span>
+                <div className="ans-metrics">
+                  <span title="Response time">
+                    <Icon name="clock" />
+                    {formatLatencySec(compLatency)}
                   </span>
                   {compTokens > 0 && (
-                    <span
-                      style={{
-                        fontSize: '11px',
-                        color: '#6366f1',
-                        background: 'rgba(99, 102, 241, 0.1)',
-                        border: '1px solid rgba(99, 102, 241, 0.25)',
-                        padding: '2px 8px',
-                        borderRadius: '6px',
-                        fontFamily: 'JetBrains Mono',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '4px'
-                      }}
-                    >
-                      <span>🪙</span> {compTokens} tokens
+                    <span title="Tokens used">
+                      <Icon name="text" />
+                      {compTokens} tokens
                     </span>
                   )}
-                  <span className="badge-tag" style={{ background: 'rgba(255,255,255,0.06)', color: '#a1a1aa', border: '1px solid rgba(255,255,255,0.1)', fontSize: '10px' }}>
-                    Baseline
-                  </span>
-                  <button 
-                    onClick={() => setExpandedContent({ title: compModel, markdown: localData.chatgpt_response || 'Standard ungrounded LLM response generated for technical query.' })}
-                    style={{ background: 'none', border: 'none', color: '#a1a1aa', cursor: 'pointer', padding: '4px' }}
-                    title="Read full response"
-                  >
-                    <Maximize2 size={16} />
-                  </button>
                 </div>
-              </div>
+              </header>
 
-              {/* Content Body */}
-              <div className="markdown-body" style={{ fontSize: '13.5px', color: '#e4e4e7', lineHeight: 1.6, maxHeight: '180px', overflow: 'hidden', position: 'relative' }}>
-                <ReactMarkdown 
-                  remarkPlugins={[remarkGfm]}
-                  components={{ a: ({node, ...props}) => <a target="_blank" rel="noopener noreferrer" {...props} /> }}
-                >
-                  {localData.chatgpt_response || 'Standard ungrounded LLM response generated for technical query.'}
-                </ReactMarkdown>
-                <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: '50px', background: 'linear-gradient(transparent, rgba(18, 18, 20, 0.95))', pointerEvents: 'none' }}></div>
-              </div>
-
-              {/* Subtle footer */}
-              <div style={{ paddingTop: '10px', borderTop: '1px solid rgba(255,255,255,0.06)', fontSize: '11px', color: '#71717a' }}>
-                • General training weights without empirical developer forum caveats or cross-platform consensus.
-              </div>
-            </div>
-
-            {/* Model B: Community Intelligence Engine */}
-            <div
-              className={`glass-card response-card ${isCiVoted ? 'voted-best' : ''}`}
-              style={{
-                borderRadius: '16px',
-                padding: '20px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '14px',
-                background: isCiVoted ? 'rgba(56, 189, 248, 0.05)' : 'rgba(18, 18, 20, 0.85)',
-                border: isCiVoted ? '2px solid #38bdf8' : '1px solid rgba(255, 255, 255, 0.16)',
-                position: 'relative',
-                transition: 'all 0.25s ease'
-              }}
-            >
-              {isCiVoted && (
-                <div
-                  style={{
-                    position: 'absolute',
-                    top: '-11px',
-                    left: '20px',
-                    background: '#38bdf8',
-                    color: '#000000',
-                    fontSize: '11px',
-                    fontWeight: 700,
-                    padding: '2px 10px',
-                    borderRadius: '12px',
-                    letterSpacing: '0.5px'
-                  }}
-                >
-                  ✓ {isLocked ? '🔒 LOCKED PREFERRED' : 'VOTED BETTER RESPONSE'}
-                </div>
-              )}
-
-              {/* Card Header */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: '12px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <div style={{ width: '32px', height: '32px', borderRadius: '8px', background: 'rgba(56, 189, 248, 0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#38bdf8' }}>
-                    <svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-                    </svg>
-                  </div>
-                  <div>
-                    <h4 style={{ margin: 0, fontSize: '14px', fontWeight: 600, color: '#ffffff' }}>Community Intelligence Pipeline</h4>
-                    <span style={{ fontSize: '11px', color: '#38bdf8' }}>6-Layer Evidence Grounded</span>
-                  </div>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span
-                    className="latency-chip"
-                    style={{
-                      fontSize: '11px',
-                      color: '#38bdf8',
-                      background: 'rgba(56, 189, 248, 0.1)',
-                      border: '1px solid rgba(56, 189, 248, 0.25)',
-                      padding: '2px 8px',
-                      borderRadius: '6px',
-                      fontFamily: 'JetBrains Mono',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '4px'
+              <div className="ans-body is-folded">
+                <div className="prose">
+                  <ReactMarkdown
+                    remarkPlugins={[remarkGfm]}
+                    components={{
+                      a: ({ node, ...props }) => <a target="_blank" rel="noopener noreferrer" {...props} />,
                     }}
                   >
-                    <span>⚡</span> {ciLatency} ms
-                  </span>
-                  {ciTokens > 0 && (
-                    <span
-                      style={{
-                        fontSize: '11px',
-                        color: '#a855f7',
-                        background: 'rgba(168, 85, 247, 0.1)',
-                        border: '1px solid rgba(168, 85, 247, 0.25)',
-                        padding: '2px 8px',
-                        borderRadius: '6px',
-                        fontFamily: 'JetBrains Mono',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '4px'
-                      }}
-                    >
-                      <span>🪙</span> {ciTokens} tokens
-                    </span>
-                  )}
-                  <span className="confidence-badge high" style={{ fontSize: '11px', padding: '2px 8px' }}>
-                    {confidencePercent}% ({status.toUpperCase()})
-                  </span>
-                  <button 
-                    onClick={() => setExpandedContent({ title: 'Community Intelligence Pipeline', markdown: localData.detailed_synthesis || 'Synthesized multi-source community consensus response with empirical evidence grounding.' })}
-                    style={{ background: 'none', border: 'none', color: '#a1a1aa', cursor: 'pointer', padding: '4px' }}
-                    title="Read full response"
-                  >
-                    <Maximize2 size={16} />
-                  </button>
-                </div>
-              </div>
-
-              {/* Headline Consensus Quote */}
-              <div
-                style={{
-                  background: 'rgba(255, 255, 255, 0.05)',
-                  borderLeft: '3px solid #38bdf8',
-                  padding: '12px 14px',
-                  borderRadius: '0 8px 8px 0',
-                  fontSize: '13.5px',
-                  fontWeight: 500,
-                  lineHeight: 1.5
-                }}
-              >
-                <strong>Community Consensus:</strong> {localData.headline_answer}
-              </div>
-
-              {/* Detailed Synthesis Body */}
-              {localData.detailed_synthesis && (
-                <div className="markdown-body" style={{ fontSize: '13.5px', color: '#e4e4e7', lineHeight: 1.6, maxHeight: '180px', overflow: 'hidden', position: 'relative' }}>
-                  <ReactMarkdown 
-                    remarkPlugins={[remarkGfm]}
-                    components={{ a: ({node, ...props}) => <a target="_blank" rel="noopener noreferrer" {...props} /> }}
-                  >
-                    {localData.detailed_synthesis}
+                    {answerAText || 'Standard model baseline response was not returned.'}
                   </ReactMarkdown>
-                  <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: '50px', background: 'linear-gradient(transparent, rgba(18, 18, 20, 0.95))', pointerEvents: 'none' }}></div>
-                </div>
-              )}
-
-              {/* Supported Claims List */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <span style={{ fontSize: '11px', textTransform: 'uppercase', color: '#a1a1aa', fontWeight: 600, letterSpacing: '0.5px' }}>
-                  Synthesized Evidence & Supported Claims:
-                </span>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  {(primaryCluster ? primaryCluster.claims : []).slice(0, 3).map((c, idx) => (
-                    <div
-                      key={c.claim_id || idx}
-                      style={{
-                        background: 'rgba(0, 0, 0, 0.3)',
-                        border: '1px solid rgba(255,255,255,0.08)',
-                        padding: '8px 12px',
-                        borderRadius: '6px',
-                        fontSize: '12.5px',
-                        lineHeight: 1.4
-                      }}
-                    >
-                      <strong style={{ color: '#38bdf8' }}>[{c.platform}]</strong> {c.text}
-                    </div>
-                  ))}
                 </div>
               </div>
 
-              {/* Platform Caveats */}
-              {localData.caveats && localData.caveats.length > 0 && (
-                <div
-                  style={{
-                    background: 'rgba(251, 191, 36, 0.06)',
-                    border: '1px solid rgba(251, 191, 36, 0.25)',
-                    borderRadius: '8px',
-                    padding: '10px 14px'
-                  }}
-                >
-                  <strong style={{ color: '#fbbf24', fontSize: '12px', display: 'block', marginBottom: '4px' }}>
-                    Platform Caveats & Version Warnings:
-                  </strong>
-                  <ul style={{ margin: 0, paddingLeft: '16px', fontSize: '12px', color: '#e4e4e7', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    {localData.caveats.slice(0, 2).map((cav, idx) => (
-                      <li key={idx}>{cav}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {/* Bayesian Calibration */}
-              {localData.confidence_explanation && (
-                <p style={{ margin: 0, fontSize: '11.5px', color: '#71717a', lineHeight: 1.4 }}>
-                  {localData.confidence_explanation}
-                </p>
-              )}
-            </div>
-
-          </div>
-
-          {/* 5. Preference Selection Bar & Option to Lock Choice */}
-          <div
-            className="preference-bar glass-card"
-            style={{
-              padding: '14px 20px',
-              borderRadius: '12px',
-              background: 'rgba(0,0,0,0.45)',
-              border: isLocked ? '1px solid rgba(16, 185, 129, 0.3)' : '1px solid rgba(255,255,255,0.12)',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: '12px'
-            }}
-          >
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span style={{ fontSize: '13px', fontWeight: 600, color: '#ffffff' }}>
-                  Which response do you prefer?
-                </span>
-                {isLocked ? (
-                  <span style={{ fontSize: '11px', background: 'rgba(16, 185, 129, 0.2)', color: '#10b981', border: '1px solid rgba(16, 185, 129, 0.4)', padding: '2px 8px', borderRadius: '12px', fontWeight: 700 }}>
-                    🔒 Choice Locked
-                  </span>
-                ) : (
-                  <span style={{ fontSize: '11px', color: '#fbbf24', background: 'rgba(251, 191, 36, 0.1)', border: '1px solid rgba(251, 191, 36, 0.25)', padding: '2px 8px', borderRadius: '12px' }}>
-                    🔓 Choice Unlocked
-                  </span>
-                )}
-              </div>
-              <small style={{ fontSize: '11.5px', color: '#a1a1aa' }}>
-                {isLocked
-                  ? `Your choice is locked and synchronized to Admin Model Telemetry (Chat: ${chatId || id.slice(0,8)}).`
-                  : 'Select your preferred answer and lock the choice to submit to Admin RLHF telemetry.'}
-              </small>
-            </div>
-
-            <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                onClick={() => handleVote('competitor')}
-                disabled={isLocked}
-                className={`feedback-btn ${isCompetitorVoted ? 'voted' : ''}`}
-                style={{
-                  padding: '7px 14px',
-                  fontSize: '12px',
-                  borderRadius: '8px',
-                  cursor: isLocked ? 'not-allowed' : 'pointer',
-                  opacity: isLocked && !isCompetitorVoted ? 0.45 : 1,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  background: isCompetitorVoted ? '#10b981' : 'rgba(255,255,255,0.06)',
-                  color: isCompetitorVoted ? '#000000' : '#ffffff',
-                  border: isCompetitorVoted ? '1px solid #10b981' : '1px solid rgba(255,255,255,0.16)',
-                  fontWeight: 600
-                }}
-              >
-                <span>👈 Prefer {compModel.split(' ')[0]}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleVote('ci_pipeline')}
-                disabled={isLocked}
-                className={`feedback-btn ${isCiVoted ? 'voted' : ''}`}
-                style={{
-                  padding: '7px 14px',
-                  fontSize: '12px',
-                  borderRadius: '8px',
-                  cursor: isLocked ? 'not-allowed' : 'pointer',
-                  opacity: isLocked && !isCiVoted ? 0.45 : 1,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  background: isCiVoted ? '#38bdf8' : 'rgba(56, 189, 248, 0.12)',
-                  color: isCiVoted ? '#000000' : '#38bdf8',
-                  border: isCiVoted ? '1px solid #38bdf8' : '1px solid rgba(56, 189, 248, 0.3)',
-                  fontWeight: 600
-                }}
-              >
-                <span>👉 Prefer Community Intel</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleVote('tie')}
-                disabled={isLocked}
-                className={`feedback-btn ${isTieVoted ? 'voted' : ''}`}
-                style={{
-                  padding: '7px 14px',
-                  fontSize: '12px',
-                  borderRadius: '8px',
-                  cursor: isLocked ? 'not-allowed' : 'pointer',
-                  opacity: isLocked && !isTieVoted ? 0.45 : 1,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  background: isTieVoted ? '#ffffff' : 'rgba(255,255,255,0.06)',
-                  color: isTieVoted ? '#000000' : '#a1a1aa',
-                  border: isTieVoted ? '1px solid #ffffff' : '1px solid rgba(255,255,255,0.12)'
-                }}
-              >
-                <span>⚖️ Equal / Tie</span>
-              </button>
-
-              {/* Option to Lock the Choice */}
-              {!isLocked ? (
+              <div className="fold-bar">
+                <span>Showing the first part</span>
                 <button
                   type="button"
-                  onClick={handleLock}
-                  title="Lock this preference selection to record in Admin Audit Evaluation"
-                  style={{
-                    padding: '7px 14px',
-                    fontSize: '12px',
-                    borderRadius: '8px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                    color: '#ffffff',
-                    border: 'none',
-                    fontWeight: 700,
-                    boxShadow: '0 2px 8px rgba(16, 185, 129, 0.3)'
-                  }}
+                  className="btn btn-sm btn-quiet"
+                  onClick={() =>
+                    setExpandedAnswer({
+                      title: 'Baseline answer',
+                      sub: `${shortModelLabel(compModel)} · ${formatLatencySec(compLatency)}${compTokens > 0 ? ` · ${compTokens} tokens` : ''}`,
+                      markdown: answerAText || 'No response body recorded.',
+                    })
+                  }
                 >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-                    <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-                  </svg>
-                  <span>Lock Choice</span>
+                  <Icon name="expand" />
+                  <span>Open full answer</span>
                 </button>
-              ) : (
+              </div>
+
+              <p className="ans-foot">
+                Generated from pre-trained model weights without developer thread verification.
+              </p>
+            </section>
+
+            {/* Answer B: Community Intelligence */}
+            <section
+              className={[
+                'paper',
+                'answer',
+                'enter',
+                'd2',
+                isCiVoted && !isLocked ? 'is-picked' : '',
+                isCiVoted && isLocked ? 'is-locked thunk' : '',
+              ]
+                .filter(Boolean)
+                .join(' ')}
+              aria-labelledby={`ans-b-${id}`}
+            >
+              {isCiVoted && isLocked && (
+                <div className="stamp">
+                  Locked
+                  <small>{timestamp || 'Saved'}</small>
+                </div>
+              )}
+              <header className="ans-head">
+                <span className="badge badge-b">B</span>
+                <span className="ans-name" id={`ans-b-${id}`}>Community Intelligence</span>
+                <span className="ans-model">Evidence-grounded</span>
+                <div className="ans-metrics">
+                  <span title="Response time">
+                    <Icon name="clock" />
+                    {formatLatencySec(ciLatency)}
+                  </span>
+                  {ciTokens > 0 && (
+                    <span title="Tokens used">
+                      <Icon name="text" />
+                      {ciTokens} tokens
+                    </span>
+                  )}
+                </div>
+              </header>
+
+              <div className="ans-conf">
+                <div className="conf-read">
+                  <span className="lbl">Confidence</span>
+                  <span className="big">
+                    {confidencePercent}
+                    <small>%</small>
+                  </span>
+                </div>
+                <div>
+                  <div
+                    className="ruler"
+                    style={{ '--v': confidencePercent }}
+                    role="img"
+                    aria-label={`Confidence ${confidencePercent} out of 100`}
+                  >
+                    <div className="ruler-track">
+                      <i className="ruler-mark" />
+                    </div>
+                    <div className="ruler-scale">
+                      <span>0</span>
+                      <span>50</span>
+                      <span>100</span>
+                    </div>
+                  </div>
+                </div>
                 <span
-                  style={{
-                    fontSize: '12px',
-                    color: '#10b981',
-                    fontWeight: 600,
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                    marginLeft: '4px'
-                  }}
+                  className={`tag ${abstained || clusterStatus === 'contradicted' ? 'tag-red' : 'tag-mark'}`}
+                  style={{ width: 'max-content' }}
                 >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                    <polyline points="20 6 9 17 4 12"/>
-                  </svg>
-                  Choice Locked
+                  {abstained
+                    ? 'Abstained · insufficient consensus'
+                    : clusterStatus === 'contradicted'
+                      ? `Contested across ${evidenceItems.length || 1} claims`
+                      : `Supported by ${evidenceItems.length} ${evidenceItems.length === 1 ? 'claim' : 'claims'}`}
                 </span>
+              </div>
+
+              {localData.headline_answer && (
+                <div className="ans-gist">
+                  <p className="lbl">Community consensus</p>
+                  <p>{localData.headline_answer}</p>
+                </div>
+              )}
+
+              {localData.detailed_synthesis && (
+                <>
+                  <div className="ans-body is-folded">
+                    <div className="prose">
+                      <ReactMarkdown
+                        remarkPlugins={[remarkGfm]}
+                        components={answerBMarkdownComponents}
+                      >
+                        {localData.detailed_synthesis}
+                      </ReactMarkdown>
+                    </div>
+                  </div>
+                  <div className="fold-bar">
+                    <span>Showing the first part</span>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-quiet"
+                      onClick={() =>
+                        setExpandedAnswer({
+                          title: 'Community Intelligence answer',
+                          sub: `Confidence ${confidencePercent}% · ${formatLatencySec(ciLatency)}${ciTokens > 0 ? ` · ${ciTokens} tokens` : ''}`,
+                          markdown: localData.detailed_synthesis,
+                        })
+                      }
+                    >
+                      <Icon name="expand" />
+                      <span>Open full answer</span>
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {evidenceItems.length > 0 && (
+                <div className="evid">
+                  <div className="evid-head">
+                    <span>Evidence behind this answer</span>
+                    <span>Credibility</span>
+                  </div>
+                  <ol>
+                    {evidenceItems.map((ev, eIdx) => (
+                      <li
+                        key={ev.id}
+                        id={`evid-${id}-${eIdx}`}
+                        tabIndex={0}
+                        className={[
+                          hoveredClaimIdx === eIdx ? 'is-hl' : '',
+                          flashedIdx === eIdx ? 'evid-li-flash' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ') || undefined}
+                        onMouseEnter={() => setHoveredClaimIdx(eIdx)}
+                        onMouseLeave={() => setHoveredClaimIdx(null)}
+                        onFocus={() => setHoveredClaimIdx(eIdx)}
+                        onBlur={() => setHoveredClaimIdx(null)}
+                      >
+                        <span className="n">{eIdx + 1}</span>
+                        <span className="c">
+                          {ev.text}
+                          <span className="src">
+                            {ev.platform}
+                            {ev.relationship ? ` · ${ev.relationship}` : ''}
+                            {ev.independence != null ? ` · ${Math.round(ev.independence * 100)}% independent` : ''}
+                          </span>
+                        </span>
+                        <span className="cred">
+                          {ev.credibility != null ? Number(ev.credibility).toFixed(2) : '—'}
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              )}
+
+              {localData.caveats && localData.caveats.length > 0 && (
+                <div className="note">
+                  <Icon name="warn" />
+                  <div>
+                    <b>Caveats &amp; version notes</b>
+                    <ul style={{ marginTop: '4px', display: 'grid', gap: '3px' }}>
+                      {localData.caveats.slice(0, 3).map((cav, cIdx) => (
+                        <li key={cIdx}>{cav}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              )}
+
+              {localData.confidence_explanation && (
+                <p className="ans-foot">{localData.confidence_explanation}</p>
+              )}
+            </section>
+          </div>
+
+          {/* Honest Collated View (client-side sentence token comparison) */}
+          {collation && (
+            <section className="paper collate" aria-label="Collated view">
+              <header className="collate-head">
+                <h3 className="t-sub">Answer B compared against Answer A</h3>
+                <div className="legend">
+                  <span><i className="sw sw-both" />Shared statement</span>
+                  <span><i className="sw sw-b" />Only in B</span>
+                  <span><i className="sw sw-a" />Only in A</span>
+                </div>
+              </header>
+              <div className="collate-grid">
+                <div className="collate-text">
+                  {collation.rowsB.length > 0 ? (
+                    collation.rowsB.map((row, rIdx) => (
+                      <div key={rIdx} className="crow">
+                        <i className={`g ${row.kind === 'both' ? 'both' : 'b'}`} />
+                        <p className="t">
+                          <span className={row.kind === 'both' ? 'both' : 'only-b'}>
+                            {row.text}
+                          </span>
+                          {row.citedClaims.length > 0 && (
+                            <sup className="cite">
+                              {row.citedClaims.map((n) => (
+                                <a
+                                  key={n}
+                                  href={`#evid-${id}-${n - 1}`}
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    setLayout('split');
+                                    setTimeout(() => jumpToEvidence(n - 1), 60);
+                                  }}
+                                >
+                                  {n}
+                                </a>
+                              ))}
+                            </sup>
+                          )}
+                        </p>
+                      </div>
+                    ))
+                  ) : (
+                    <p className="t-small t-muted">No full sentences available to compare.</p>
+                  )}
+                </div>
+
+                <aside className="collate-margin">
+                  <h3>
+                    {collation.bothCount} in both, {collation.onlyBCount} only in B, {collation.onlyACount} only in A
+                  </h3>
+                  <p className="t-xs t-dim">
+                    Matched client-side by content-token overlap across sentences.
+                  </p>
+                  {collation.onlyA.map((sent, aIdx) => (
+                    <div key={aIdx} className="cnote">
+                      <b>Only in A</b>
+                      <q>{sent}</q>
+                      <small>Not matched in Answer B.</small>
+                    </div>
+                  ))}
+                </aside>
+              </div>
+            </section>
+          )}
+
+          {/* Ballot */}
+          <section
+            className={`paper ballot ${isTieVoted && isLocked ? 'thunk' : ''}`}
+            aria-label="Your vote"
+          >
+            {isTieVoted && isLocked && (
+              <div className="stamp" style={{ top: '-18px', right: '24px' }}>
+                Locked
+                <small>{timestamp || 'Saved'}</small>
+              </div>
+            )}
+
+            <div>
+              <h3 className="t-sub">Which answer is better?</h3>
+              <p className="t-small t-muted" style={{ marginTop: '2px' }}>
+                {isLocked
+                  ? "Your choice is saved. It can't be changed."
+                  : votedPreference
+                    ? `You picked ${longChoiceLabel}. Lock it to record your vote.`
+                    : "Pick one, then lock it. A locked choice can't be changed."}
+              </p>
+            </div>
+
+            <div className="ballot-act">
+              <div className="seg" role="radiogroup" aria-label="Preferred answer">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={isCompetitorVoted}
+                  disabled={isLocked}
+                  onClick={() => handleVote('competitor')}
+                >
+                  A is better
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={isTieVoted}
+                  disabled={isLocked}
+                  onClick={() => handleVote('tie')}
+                >
+                  Equal
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={isCiVoted}
+                  disabled={isLocked}
+                  onClick={() => handleVote('ci_pipeline')}
+                >
+                  B is better
+                </button>
+              </div>
+
+              {isLocked ? (
+                <span className="locked-note">
+                  <Icon name="lock" />
+                  <span>Locked</span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!votedPreference}
+                  onClick={handleLock}
+                >
+                  <Icon name="lock" />
+                  <span>Lock choice</span>
+                </button>
               )}
             </div>
-          </div>
-
-        </div>
+          </section>
+        </>
       )}
 
-      {/* Expanded Markdown Modal */}
-      {expandedContent && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0, 0, 0, 0.85)',
-            backdropFilter: 'blur(8px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 9999,
-            padding: '20px'
-          }}
-          onClick={() => setExpandedContent(null)}
-        >
-          <div
-            className="glass-card"
-            style={{
-              maxWidth: '900px',
-              width: '100%',
-              maxHeight: '90vh',
-              background: '#0e0e11',
-              borderRadius: '16px',
-              border: '1px solid rgba(255, 255, 255, 0.18)',
-              display: 'flex',
-              flexDirection: 'column',
-              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.7)'
-            }}
-            onClick={(e) => e.stopPropagation()}
+      {/* Native Full Answer Dialog */}
+      <dialog
+        ref={dialogRef}
+        className="dlg"
+        aria-labelledby={`dlg-full-${id}`}
+        onCancel={(e) => {
+          e.preventDefault();
+          setExpandedAnswer(null);
+        }}
+        onClick={(e) => {
+          if (e.target === dialogRef.current) setExpandedAnswer(null);
+        }}
+      >
+        <div className="dlg-head">
+          <div>
+            <h2 className="t-head" id={`dlg-full-${id}`}>{expandedAnswer?.title}</h2>
+            <p className="t-small t-muted" style={{ marginTop: '2px' }}>{expandedAnswer?.sub}</p>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Close"
+            onClick={() => setExpandedAnswer(null)}
           >
-            <div style={{ padding: '16px 24px', borderBottom: '1px solid rgba(255, 255, 255, 0.08)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 style={{ margin: 0, fontSize: '18px', color: '#ffffff', fontWeight: 600 }}>
-                {expandedContent.title}
-              </h3>
-              <button
-                onClick={() => setExpandedContent(null)}
-                style={{ background: 'none', border: 'none', color: '#a1a1aa', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-              >
-                <X size={24} />
-              </button>
-            </div>
-            <div className="markdown-body" style={{ padding: '24px', overflowY: 'auto', fontSize: '14.5px', color: '#e4e4e7', lineHeight: 1.7 }}>
-              <ReactMarkdown 
-                remarkPlugins={[remarkGfm]}
-                components={{ a: ({node, ...props}) => <a target="_blank" rel="noopener noreferrer" {...props} /> }}
-              >
-                {expandedContent.markdown}
-              </ReactMarkdown>
-            </div>
+            <Icon name="close" />
+          </button>
+        </div>
+        <div className="dlg-body">
+          <div className="prose">
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm]}
+              components={{
+                a: ({ node, ...props }) => <a target="_blank" rel="noopener noreferrer" {...props} />,
+              }}
+            >
+              {expandedAnswer?.markdown || ''}
+            </ReactMarkdown>
           </div>
         </div>
-      )}
-
-    </div>
+      </dialog>
+      <EvidenceTraceModal
+        open={traceOpen}
+        onClose={() => setTraceOpen(false)}
+        data={localData}
+        query={query}
+      />
+    </article>
   );
 }

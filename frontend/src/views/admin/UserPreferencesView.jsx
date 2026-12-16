@@ -1,10 +1,29 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { API_BASE } from '../../config';
+import { useTheme } from '../../context/ThemeContext';
+import Icon from '../../components/common/Icon';
 
-const OutputViewer = ({ chatId, messageId, dataKey, fallbackContent, defaultText }) => {
-  const [text, setText] = useState('Loading...');
-  
+function PayloadText({ chatId, messageId, dataKey, fallbackContent, defaultText }) {
+  const [text, setText] = useState('Loading…');
+
   useEffect(() => {
+    const loadLegacy = (content) => {
+      if (!content) {
+        setText(defaultText);
+        return;
+      }
+      if (content.startsWith('http') && content.includes('X-Amz-Signature')) {
+        fetch(content)
+          .then((r) => r.text())
+          .then(setText)
+          .catch(() => setText('Failed to load saved response from storage.'));
+      } else {
+        setText(content);
+      }
+    };
+
     if (chatId && messageId) {
       const controller = new AbortController();
       let didTimeout = false;
@@ -14,71 +33,71 @@ const OutputViewer = ({ chatId, messageId, dataKey, fallbackContent, defaultText
       }, 10000);
 
       const token = localStorage.getItem('auth_token');
-      const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
-      
-      fetch(`${API_BASE}/chats/${chatId}/messages/${messageId}/payload`, { headers, signal: controller.signal })
-        .then(r => {
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+
+      fetch(`${API_BASE}/chats/${chatId}/messages/${messageId}/payload`, {
+        headers,
+        signal: controller.signal,
+      })
+        .then((r) => {
           if (!r.ok) {
             throw new Error(r.status === 404 ? 'Payload not found (404)' : `HTTP ${r.status}`);
           }
           return r.json();
         })
-        .then(json => {
+        .then((json) => {
           if (json && json[dataKey]) {
-            setText(typeof json[dataKey] === 'string' ? json[dataKey] : JSON.stringify(json[dataKey], null, 2));
+            setText(
+              typeof json[dataKey] === 'string'
+                ? json[dataKey]
+                : JSON.stringify(json[dataKey], null, 2)
+            );
           } else {
-            setText(fallbackContent || defaultText);
+            loadLegacy(fallbackContent);
           }
         })
-        .catch(err => {
+        .catch((err) => {
           if (err.name === 'AbortError' && !didTimeout) return;
-          console.error("Failed to load payload:", err);
           if (fallbackContent) {
-            handleLegacyContent(fallbackContent, defaultText, setText);
+            loadLegacy(fallbackContent);
           } else {
-            setText(didTimeout ? 'Timed out loading payload (10s).' : `${err.message}. ${defaultText}`);
+            setText(
+              didTimeout
+                ? 'Timed out loading saved response (10s).'
+                : `${err.message}. ${defaultText}`
+            );
           }
         })
-        .finally(() => {
-          clearTimeout(timeoutId);
-        });
+        .finally(() => clearTimeout(timeoutId));
 
       return () => {
         clearTimeout(timeoutId);
         controller.abort();
       };
-    } else {
-      handleLegacyContent(fallbackContent, defaultText, setText);
     }
-  }, [chatId, messageId, dataKey, fallbackContent, defaultText]);
-  
-  return <>{text}</>;
-};
 
-const handleLegacyContent = (content, defaultText, setText) => {
-  if (!content) {
-    setText(defaultText);
-    return;
-  }
-  if (content.startsWith('http') && content.includes('X-Amz-Signature')) {
-    fetch(content)
-      .then(r => r.text())
-      .then(setText)
-      .catch(() => setText('Failed to load from R2 storage.'));
-  } else {
-    setText(content);
-  }
-};
+    loadLegacy(fallbackContent);
+    return undefined;
+  }, [chatId, messageId, dataKey, fallbackContent, defaultText]);
+
+  return (
+    <div className="prose">
+      <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+    </div>
+  );
+}
 
 export default function UserPreferencesView() {
+  const { showToast } = useTheme();
   const [preferences, setPreferences] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
-  const [modelFilter, setModelFilter] = useState('all');
-  const [prefFilter, setPrefFilter] = useState('all');
-  const [lockFilter, setLockFilter] = useState('all');
+  const [modelFilter, setModelFilter] = useState('');
+  const [prefFilter, setPrefFilter] = useState('');
+  const [lockFilter, setLockFilter] = useState('');
   const [selectedItem, setSelectedItem] = useState(null);
+  const inspectRef = useRef(null);
 
   const fetchPreferences = useCallback(async () => {
     setLoading(true);
@@ -86,20 +105,17 @@ export default function UserPreferencesView() {
     try {
       const token = localStorage.getItem('auth_token');
       const res = await fetch(`${API_BASE}/feedback/preferences`, {
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
+        headers: { Authorization: `Bearer ${token}` },
       });
 
       if (!res.ok) {
-        throw new Error(`Failed to load user preferences: HTTP ${res.status}`);
+        throw new Error(`Failed to load preferences (HTTP ${res.status}).`);
       }
 
       const data = await res.json();
       setPreferences(data);
     } catch (err) {
-      console.error('[UserPreferencesView] Fetch error:', err);
-      setError(err.message || 'Error loading model preference telemetry.');
+      setError(err.message || 'Error loading preference records.');
     } finally {
       setLoading(false);
     }
@@ -109,495 +125,262 @@ export default function UserPreferencesView() {
     fetchPreferences();
   }, [fetchPreferences]);
 
-  // Compute KPI metrics
+  useEffect(() => {
+    const dlg = inspectRef.current;
+    if (!dlg) return;
+    if (selectedItem && !dlg.open) dlg.showModal();
+    else if (!selectedItem && dlg.open) dlg.close();
+  }, [selectedItem]);
+
   const totalCount = preferences.length;
-  const ciWins = preferences.filter(p => p.preferred_model === 'ci_pipeline').length;
-  const compWins = preferences.filter(p => p.preferred_model === 'competitor' || p.preferred_model === 'chatgpt').length;
-  const ties = preferences.filter(p => p.preferred_model === 'tie').length;
-  const lockedCount = preferences.filter(p => p.is_locked).length;
+  const ciWins = preferences.filter((p) => p.preferred_model === 'ci_pipeline').length;
+  const compWins = preferences.filter(
+    (p) => p.preferred_model === 'competitor' || p.preferred_model === 'chatgpt'
+  ).length;
+  const ties = preferences.filter((p) => p.preferred_model === 'tie').length;
+  const lockedCount = preferences.filter((p) => p.is_locked).length;
+  const openCount = totalCount - lockedCount;
 
-  const ciWinRate = totalCount > 0 ? ((ciWins / totalCount) * 100).toFixed(1) : 0;
-  const compWinRate = totalCount > 0 ? ((compWins / totalCount) * 100).toFixed(1) : 0;
+  const ciPct = totalCount > 0 ? Math.round((ciWins / totalCount) * 100) : 0;
 
-  const avgCiLatency = totalCount > 0
-    ? Math.round(preferences.reduce((acc, p) => acc + (p.ci_latency_ms || 1100), 0) / totalCount)
-    : 0;
+  const avgCiSec =
+    totalCount > 0
+      ? (
+          preferences.reduce((acc, p) => acc + (Number(p.ci_latency_ms) || 0), 0) /
+          totalCount /
+          1000
+        ).toFixed(1)
+      : '—';
+  const avgCompSec =
+    totalCount > 0
+      ? (
+          preferences.reduce((acc, p) => acc + (Number(p.competitor_latency_ms) || 0), 0) /
+          totalCount /
+          1000
+        ).toFixed(1)
+      : '—';
 
-  const avgCompLatency = totalCount > 0
-    ? Math.round(preferences.reduce((acc, p) => acc + (p.competitor_latency_ms || 750), 0) / totalCount)
-    : 0;
-
-  // Session occurrence counter to mark follow-up questions
   const chatIdCounts = preferences.reduce((acc, p) => {
-    if (p.chat_id) {
-      acc[p.chat_id] = (acc[p.chat_id] || 0) + 1;
-    }
+    if (p.chat_id) acc[p.chat_id] = (acc[p.chat_id] || 0) + 1;
     return acc;
   }, {});
 
-  // Filter items
-  const filteredPreferences = preferences.filter(item => {
-    const queryStr = (item.query || '').toLowerCase();
-    const userStr = (item.user_email || '').toLowerCase();
-    const chatStr = (item.chat_id || '').toLowerCase();
-    const msgStr = (item.message_id || '').toLowerCase();
-    const compStr = (item.competitor_model || '').toLowerCase();
-    const searchLower = searchTerm.toLowerCase();
-
+  const filteredPreferences = preferences.filter((item) => {
+    const q = searchTerm.trim().toLowerCase();
     const matchesSearch =
-      queryStr.includes(searchLower) ||
-      userStr.includes(searchLower) ||
-      chatStr.includes(searchLower) ||
-      msgStr.includes(searchLower) ||
-      compStr.includes(searchLower);
+      !q ||
+      (item.query || '').toLowerCase().includes(q) ||
+      (item.user_email || '').toLowerCase().includes(q) ||
+      (item.chat_id || '').toLowerCase().includes(q) ||
+      (item.message_id || '').toLowerCase().includes(q);
 
+    const compStr = (item.competitor_model || '').toLowerCase();
     const matchesModel =
-      modelFilter === 'all' ||
-      (modelFilter === 'openai' && compStr.includes('openai')) ||
-      (modelFilter === 'claude' && compStr.includes('claude')) ||
-      (modelFilter === 'gemini' && compStr.includes('gemini'));
+      !modelFilter ||
+      (modelFilter === 'gpt-4o' && (compStr.includes('gpt-4o') || compStr.includes('openai'))) ||
+      (modelFilter === 'claude-3.5-sonnet' && compStr.includes('claude')) ||
+      (modelFilter === 'gemini-1.5-pro' && compStr.includes('gemini'));
 
     const matchesPref =
-      prefFilter === 'all' ||
-      (prefFilter === 'ci_pipeline' && item.preferred_model === 'ci_pipeline') ||
-      (prefFilter === 'competitor' && (item.preferred_model === 'competitor' || item.preferred_model === 'chatgpt')) ||
+      !prefFilter ||
+      (prefFilter === 'ci' && item.preferred_model === 'ci_pipeline') ||
+      (prefFilter === 'base' &&
+        (item.preferred_model === 'competitor' || item.preferred_model === 'chatgpt')) ||
       (prefFilter === 'tie' && item.preferred_model === 'tie');
 
     const matchesLock =
-      lockFilter === 'all' ||
-      (lockFilter === 'locked' && item.is_locked) ||
-      (lockFilter === 'unlocked' && !item.is_locked);
+      !lockFilter ||
+      (lockFilter === '1' && item.is_locked) ||
+      (lockFilter === '0' && !item.is_locked);
 
     return matchesSearch && matchesModel && matchesPref && matchesLock;
   });
 
-  return (
-    <div className="user-preferences-view" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-      
-      {/* Top Banner & Refresh */}
-      <div
-        className="glass-card"
-        style={{
-          padding: '18px 24px',
-          borderRadius: '14px',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '14px'
-        }}
-      >
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-            <span className="badge-tag" style={{ background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8', border: '1px solid rgba(56, 189, 248, 0.3)' }}>
-              Layer 6 RLHF Feedback Registry
-            </span>
-            <span style={{ fontSize: '11px', color: '#10b981', display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <span className="pulse-tiny"></span> Live Preference Stream
-            </span>
-          </div>
-          <h2 style={{ fontSize: '18px', fontWeight: 600, color: '#ffffff', margin: 0 }}>
-            User Model Preferences & Evaluation Audit
-          </h2>
-          <p style={{ fontSize: '12.5px', color: '#a1a1aa', margin: 0 }}>
-            Inspect queries, competitor models chosen (OpenAI, Claude, Gemini), dual response latencies, and locked user preferences. Follow-up queries are grouped by Chat ID.
-          </p>
-        </div>
+  const prefLabel = (pref) => {
+    if (pref === 'ci_pipeline') return { text: 'Community Intelligence', cls: 'b' };
+    if (pref === 'tie') return { text: 'Equal', cls: 'tie' };
+    return { text: 'Baseline', cls: '' };
+  };
 
-        <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-          <button
-            type="button"
-            onClick={fetchPreferences}
-            disabled={loading}
-            style={{
-              background: 'rgba(255, 255, 255, 0.08)',
-              border: '1px solid rgba(255, 255, 255, 0.18)',
-              color: '#ffffff',
-              padding: '8px 14px',
-              borderRadius: '8px',
-              fontSize: '12.5px',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px'
-            }}
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              style={{ animation: loading ? 'spin 1s linear infinite' : 'none' }}
-            >
-              <path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
-            </svg>
-            <span>{loading ? 'Refreshing...' : 'Refresh Records'}</span>
+  return (
+    <section className="view view-wide" aria-label="Preferences">
+      {error && (
+        <div className="banner-err" style={{ marginBottom: '20px' }} role="alert">
+          <div>
+            <div className="t-sub">Could not load evaluations</div>
+            <p className="t-small" style={{ marginTop: '4px' }}>{error}</p>
+          </div>
+          <button type="button" className="btn btn-sm btn-danger" onClick={fetchPreferences}>
+            Retry
           </button>
         </div>
-      </div>
+      )}
 
-      {/* KPI Cards Row */}
-      <div
-        className="kpi-grid"
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
-          gap: '16px'
-        }}
-      >
-        <div className="glass-card" style={{ padding: '16px', borderRadius: '12px', borderLeft: '4px solid #38bdf8' }}>
-          <span style={{ fontSize: '11px', color: '#a1a1aa', textTransform: 'uppercase', letterSpacing: '0.5px', display: 'block' }}>
-            Total Evaluations
-          </span>
-          <div style={{ fontSize: '24px', fontWeight: 700, color: '#ffffff', marginTop: '4px', fontFamily: 'JetBrains Mono' }}>
-            {totalCount}
-          </div>
-          <span style={{ fontSize: '11px', color: '#71717a' }}>Across {Object.keys(chatIdCounts).length} unique sessions</span>
-        </div>
+      <div className="paper">
+        <div className="findings">
+          <p className="summary">
+            Of <b>{totalCount} recorded {totalCount === 1 ? 'choice' : 'choices'}</b>, Community
+            Intelligence won <b>{ciWins}</b> ({ciPct}%). The baseline won {compWins} and {ties}{' '}
+            {ties === 1 ? 'was a tie' : 'were ties'}.
+          </p>
 
-        <div className="glass-card" style={{ padding: '16px', borderRadius: '12px', borderLeft: '4px solid #10b981' }}>
-          <span style={{ fontSize: '11px', color: '#a1a1aa', textTransform: 'uppercase', letterSpacing: '0.5px', display: 'block' }}>
-            Locked Choices
-          </span>
-          <div style={{ fontSize: '24px', fontWeight: 700, color: '#10b981', marginTop: '4px', fontFamily: 'JetBrains Mono' }}>
-            {lockedCount} <span style={{ fontSize: '14px', color: '#a1a1aa', fontWeight: 400 }}>({totalCount > 0 ? ((lockedCount / totalCount) * 100).toFixed(0) : 0}%)</span>
-          </div>
-          <span style={{ fontSize: '11px', color: '#71717a' }}>Confirmed & locked decisions</span>
-        </div>
-
-        <div className="glass-card" style={{ padding: '16px', borderRadius: '12px', borderLeft: '4px solid #38bdf8' }}>
-          <span style={{ fontSize: '11px', color: '#a1a1aa', textTransform: 'uppercase', letterSpacing: '0.5px', display: 'block' }}>
-            CI Pipeline Preference Rate
-          </span>
-          <div style={{ fontSize: '24px', fontWeight: 700, color: '#38bdf8', marginTop: '4px', fontFamily: 'JetBrains Mono' }}>
-            {ciWinRate}%
-          </div>
-          <span style={{ fontSize: '11px', color: '#71717a' }}>{ciWins} of {totalCount} evaluations</span>
-        </div>
-
-        <div className="glass-card" style={{ padding: '16px', borderRadius: '12px', borderLeft: '4px solid #fbbf24' }}>
-          <span style={{ fontSize: '11px', color: '#a1a1aa', textTransform: 'uppercase', letterSpacing: '0.5px', display: 'block' }}>
-            Competitor Preference Rate
-          </span>
-          <div style={{ fontSize: '24px', fontWeight: 700, color: '#fbbf24', marginTop: '4px', fontFamily: 'JetBrains Mono' }}>
-            {compWinRate}%
-          </div>
-          <span style={{ fontSize: '11px', color: '#71717a' }}>{compWins} competitor, {ties} ties</span>
-        </div>
-
-        <div className="glass-card" style={{ padding: '16px', borderRadius: '12px', borderLeft: '4px solid #a855f7' }}>
-          <span style={{ fontSize: '11px', color: '#a1a1aa', textTransform: 'uppercase', letterSpacing: '0.5px', display: 'block' }}>
-            Average Latency Comparison
-          </span>
-          <div style={{ fontSize: '13px', fontWeight: 600, color: '#ffffff', marginTop: '8px', display: 'flex', flexDirection: 'column', gap: '3px', fontFamily: 'JetBrains Mono' }}>
-            <span style={{ color: '#38bdf8' }}>CI Engine: ~{avgCiLatency} ms</span>
-            <span style={{ color: '#10b981' }}>Competitor: ~{avgCompLatency} ms</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Filter and Search Bar */}
-      <div
-        className="glass-card"
-        style={{
-          padding: '14px 18px',
-          borderRadius: '12px',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '12px'
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: '240px' }}>
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#71717a" strokeWidth="2">
-            <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
-          </svg>
-          <input
-            type="text"
-            placeholder="Search by prompt, email, chat ID, message ID, or model..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            style={{
-              width: '100%',
-              background: 'transparent',
-              border: 'none',
-              outline: 'none',
-              color: '#ffffff',
-              fontSize: '13px'
-            }}
-          />
-          {searchTerm && (
-            <button
-              onClick={() => setSearchTerm('')}
-              style={{ background: 'none', border: 'none', color: '#a1a1aa', cursor: 'pointer', fontSize: '14px' }}
-            >
-              ×
-            </button>
-          )}
-        </div>
-
-        <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-          {/* Competitor Model filter */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <span style={{ fontSize: '11px', color: '#a1a1aa' }}>Model:</span>
-            <select
-              value={modelFilter}
-              onChange={(e) => setModelFilter(e.target.value)}
-              style={{
-                background: 'rgba(0,0,0,0.4)',
-                border: '1px solid rgba(255,255,255,0.15)',
-                color: '#ffffff',
-                padding: '4px 8px',
-                borderRadius: '6px',
-                fontSize: '12px',
-                outline: 'none',
-                cursor: 'pointer'
-              }}
-            >
-              <option value="all">All Baseline Models</option>
-              <option value="openai">OpenAI (GPT-4o-mini)</option>
-              <option value="claude">Anthropic (Claude 3.5)</option>
-              <option value="gemini">Google (Gemini 2.0)</option>
-            </select>
-          </div>
-
-          {/* Preference filter */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <span style={{ fontSize: '11px', color: '#a1a1aa' }}>Preference:</span>
-            <select
-              value={prefFilter}
-              onChange={(e) => setPrefFilter(e.target.value)}
-              style={{
-                background: 'rgba(0,0,0,0.4)',
-                border: '1px solid rgba(255,255,255,0.15)',
-                color: '#ffffff',
-                padding: '4px 8px',
-                borderRadius: '6px',
-                fontSize: '12px',
-                outline: 'none',
-                cursor: 'pointer'
-              }}
-            >
-              <option value="all">All Preferences</option>
-              <option value="ci_pipeline">Community Intel</option>
-              <option value="competitor">Competitor LLM</option>
-              <option value="tie">Equal / Tie</option>
-            </select>
-          </div>
-
-          {/* Lock filter */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <span style={{ fontSize: '11px', color: '#a1a1aa' }}>Status:</span>
-            <select
-              value={lockFilter}
-              onChange={(e) => setLockFilter(e.target.value)}
-              style={{
-                background: 'rgba(0,0,0,0.4)',
-                border: '1px solid rgba(255,255,255,0.15)',
-                color: '#ffffff',
-                padding: '4px 8px',
-                borderRadius: '6px',
-                fontSize: '12px',
-                outline: 'none',
-                cursor: 'pointer'
-              }}
-            >
-              <option value="all">All Statuses</option>
-              <option value="locked">🔒 Locked Only</option>
-              <option value="unlocked">🔓 Pending / Unlocked</option>
-            </select>
-          </div>
-        </div>
-      </div>
-
-      {/* Main Table */}
-      <div className="glass-card" style={{ borderRadius: '14px', overflow: 'hidden' }}>
-        <div style={{ padding: '16px 20px', borderBottom: '1px solid rgba(255,255,255,0.08)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: '14.5px', fontWeight: 600, color: '#ffffff' }}>
-              Comparative Evaluation Records
-            </h3>
-            <span style={{ fontSize: '11.5px', color: '#a1a1aa' }}>
-              Showing {filteredPreferences.length} matching entries
-            </span>
+            <div
+              className="split"
+              role="img"
+              aria-label={`${ciWins} for Community Intelligence, ${compWins} for baseline, ${ties} ties`}
+            >
+              <i className="s-b" style={{ flex: ciWins || (totalCount ? 0 : 1) }} />
+              <i style={{ flex: compWins || (totalCount ? 0 : 1) }} />
+              <i className="s-tie" style={{ flex: ties || (totalCount ? 0 : 1) }} />
+            </div>
+            <div className="split-key">
+              <span className="k-b">Community Intelligence {ciWins}</span>
+              <span>Baseline {compWins}</span>
+              <span className="k-tie">Equal {ties}</span>
+            </div>
+            <p className="t-small t-muted" style={{ marginTop: '12px' }}>
+              Community Intelligence averaged {avgCiSec} s per answer, the baseline {avgCompSec} s.
+              {' '}{openCount} of {totalCount} evaluations are still open.
+            </p>
           </div>
         </div>
 
-        <div className="table-container" style={{ overflowX: 'auto' }}>
-          <table className="data-table" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+        <div className="toolbar">
+          <div className="search">
+            <Icon name="search" />
+            <input
+              type="search"
+              className="input input-sm"
+              placeholder="Search prompt, user, or session"
+              aria-label="Search evaluations"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+            />
+          </div>
+
+          <select
+            className="select select-sm"
+            style={{ width: 'auto' }}
+            aria-label="Baseline model"
+            value={modelFilter}
+            onChange={(e) => setModelFilter(e.target.value)}
+          >
+            <option value="">Any baseline model</option>
+            <option value="gpt-4o">GPT-4o</option>
+            <option value="claude-3.5-sonnet">Claude 3.5 Sonnet</option>
+            <option value="gemini-1.5-pro">Gemini 1.5 Pro</option>
+          </select>
+
+          <select
+            className="select select-sm"
+            style={{ width: 'auto' }}
+            aria-label="Preference"
+            value={prefFilter}
+            onChange={(e) => setPrefFilter(e.target.value)}
+          >
+            <option value="">Any preference</option>
+            <option value="ci">Community Intelligence</option>
+            <option value="base">Baseline</option>
+            <option value="tie">Equal</option>
+          </select>
+
+          <select
+            className="select select-sm"
+            style={{ width: 'auto' }}
+            aria-label="Status"
+            value={lockFilter}
+            onChange={(e) => setLockFilter(e.target.value)}
+          >
+            <option value="">Locked and open</option>
+            <option value="1">Locked</option>
+            <option value="0">Open</option>
+          </select>
+
+          <span className="grow" />
+
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              fetchPreferences();
+              showToast('Evaluations refreshed');
+            }}
+            disabled={loading}
+          >
+            <Icon name="refresh" />
+            <span>{loading ? 'Loading…' : 'Refresh'}</span>
+          </button>
+        </div>
+
+        <div className="table-wrap">
+          <table className="tbl">
             <thead>
-              <tr style={{ background: 'rgba(0,0,0,0.3)', borderBottom: '1px solid rgba(255,255,255,0.1)' }}>
-                <th style={{ padding: '12px 14px', fontSize: '11.5px', color: '#a1a1aa', fontWeight: 600, textTransform: 'uppercase' }}>Session & Message</th>
-                <th style={{ padding: '12px 14px', fontSize: '11.5px', color: '#a1a1aa', fontWeight: 600, textTransform: 'uppercase' }}>User</th>
-                <th style={{ padding: '12px 14px', fontSize: '11.5px', color: '#a1a1aa', fontWeight: 600, textTransform: 'uppercase', minWidth: '220px' }}>Question / Prompt</th>
-                <th style={{ padding: '12px 14px', fontSize: '11.5px', color: '#a1a1aa', fontWeight: 600, textTransform: 'uppercase' }}>Competitor Model</th>
-                <th style={{ padding: '12px 14px', fontSize: '11.5px', color: '#a1a1aa', fontWeight: 600, textTransform: 'uppercase' }}>Response Times</th>
-                <th style={{ padding: '12px 14px', fontSize: '11.5px', color: '#a1a1aa', fontWeight: 600, textTransform: 'uppercase' }}>User Preference</th>
-                <th style={{ padding: '12px 14px', fontSize: '11.5px', color: '#a1a1aa', fontWeight: 600, textTransform: 'uppercase' }}>Lock Status</th>
-                <th style={{ padding: '12px 14px', fontSize: '11.5px', color: '#a1a1aa', fontWeight: 600, textTransform: 'uppercase' }}>Actions</th>
+              <tr>
+                <th>Question</th>
+                <th>Baseline model</th>
+                <th className="num">Time (CI / baseline)</th>
+                <th>Preferred</th>
+                <th>Status</th>
+                <th className="num"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody>
               {filteredPreferences.length === 0 ? (
-                <tr>
-                  <td colSpan="8" style={{ padding: '36px', textAlign: 'center', color: '#a1a1aa' }}>
-                    {loading ? 'Fetching evaluation logs...' : error ? `Error: ${error}` : 'No preference records found matching your filters.'}
+                <tr className="tbl-empty">
+                  <td colSpan={6}>
+                    {loading
+                      ? 'Loading preference records…'
+                      : 'No evaluations match these filters. Clear a filter to see more.'}
                   </td>
                 </tr>
               ) : (
                 filteredPreferences.map((item, idx) => {
+                  const p = prefLabel(item.preferred_model);
                   const isFollowUp = (chatIdCounts[item.chat_id] || 0) > 1;
-                  const isCiPreferred = item.preferred_model === 'ci_pipeline';
-                  const isCompPreferred = item.preferred_model === 'competitor' || item.preferred_model === 'chatgpt';
-                  const isTie = item.preferred_model === 'tie';
+                  const ciSec = item.ci_latency_ms ? `${(item.ci_latency_ms / 1000).toFixed(2)} s` : '—';
+                  const compSec = item.competitor_latency_ms
+                    ? `${(item.competitor_latency_ms / 1000).toFixed(2)} s`
+                    : '—';
 
                   return (
-                    <tr
-                      key={item.feedback_id || idx}
-                      style={{
-                        borderBottom: '1px solid rgba(255,255,255,0.06)',
-                        transition: 'background 0.15s ease'
-                      }}
-                    >
-                      {/* Session ID & Message ID */}
-                      <td style={{ padding: '12px 14px', verticalAlign: 'top' }}>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            <code style={{ fontSize: '11.5px', color: '#38bdf8', fontFamily: 'JetBrains Mono', background: 'rgba(56,189,248,0.1)', padding: '1px 5px', borderRadius: '4px' }}>
-                              {item.chat_id || 'chat_unknown'}
-                            </code>
-                            {isFollowUp && (
-                              <span
-                                title="This session contains multiple follow-up turns"
-                                style={{
-                                  fontSize: '10px',
-                                  background: 'rgba(168, 85, 247, 0.15)',
-                                  color: '#c084fc',
-                                  border: '1px solid rgba(168, 85, 247, 0.3)',
-                                  padding: '1px 5px',
-                                  borderRadius: '4px',
-                                  fontWeight: 600
-                                }}
-                              >
-                                Follow-up
+                    <tr key={item.feedback_id || idx}>
+                      <td>
+                        <div className="q-cell">
+                          <b title={item.query}>{item.query || 'Untitled prompt'}</b>
+                          <small>
+                            <span>{item.user_email}</span>
+                            {item.chat_id && (
+                              <span className="code">
+                                {item.chat_id.slice(0, 8)} / {(item.message_id || 'msg').slice(0, 8)}
                               </span>
                             )}
-                          </div>
-                          <span style={{ fontSize: '10.5px', color: '#71717a', fontFamily: 'JetBrains Mono' }}>
-                            Msg: {item.message_id || 'msg_unknown'}
-                          </span>
+                            {isFollowUp && <span className="tag">Follow-up</span>}
+                          </small>
                         </div>
                       </td>
-
-                      {/* User Email */}
-                      <td style={{ padding: '12px 14px', verticalAlign: 'top' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
-                          <div style={{ width: '22px', height: '22px', borderRadius: '50%', background: '#ffffff', color: '#000000', fontSize: '10px', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                            {item.user_email ? item.user_email.charAt(0).toUpperCase() : 'U'}
-                          </div>
-                          <span style={{ fontSize: '12.5px', color: '#e4e4e7' }}>{item.user_email}</span>
-                        </div>
+                      <td className="t-small">{item.competitor_model || 'GPT-4o'}</td>
+                      <td className="num t-small code">
+                        {ciSec} / {compSec}
                       </td>
-
-                      {/* Query Prompt */}
-                      <td style={{ padding: '12px 14px', verticalAlign: 'top' }}>
-                        <p style={{ margin: 0, fontSize: '12.5px', color: '#ffffff', lineHeight: 1.4, maxWidth: '280px', overflow: 'hidden', textOverflow: 'ellipsis', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>
-                          {item.query}
-                        </p>
-                        <span style={{ fontSize: '10.5px', color: '#71717a', marginTop: '3px', display: 'block' }}>
-                          {item.time_str || 'Recently'}
+                      <td>
+                        <span className={`pref-cell ${p.cls}`}>
+                          <i />
+                          {p.text}
                         </span>
                       </td>
-
-                      {/* Competitor Model */}
-                      <td style={{ padding: '12px 14px', verticalAlign: 'top' }}>
-                        <span
-                          style={{
-                            fontSize: '11.5px',
-                            background: 'rgba(255, 255, 255, 0.06)',
-                            border: '1px solid rgba(255, 255, 255, 0.12)',
-                            color: '#ffffff',
-                            padding: '3px 8px',
-                            borderRadius: '6px',
-                            display: 'inline-block'
-                          }}
-                        >
-                          {item.competitor_model || 'OpenAI (GPT-4o-mini)'}
+                      <td>
+                        <span className={`status ${item.is_locked ? 'status-ok' : 'status-idle'}`}>
+                          {item.is_locked ? 'Locked' : 'Open'}
                         </span>
                       </td>
-
-                      {/* Response Times */}
-                      <td style={{ padding: '12px 14px', verticalAlign: 'top' }}>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', fontFamily: 'JetBrains Mono', fontSize: '11px' }}>
-                          <span style={{ color: '#38bdf8' }}>
-                            CI: {item.ci_latency_ms || 1120} ms
-                          </span>
-                          <span style={{ color: '#10b981' }}>
-                            Comp: {item.competitor_latency_ms || 780} ms
-                          </span>
-                        </div>
-                      </td>
-
-                      {/* User Preference */}
-                      <td style={{ padding: '12px 14px', verticalAlign: 'top' }}>
-                        {isCiPreferred && (
-                          <span style={{ fontSize: '11px', background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8', border: '1px solid rgba(56, 189, 248, 0.3)', padding: '3px 8px', borderRadius: '6px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                            ★ Community Intel
-                          </span>
-                        )}
-                        {isCompPreferred && (
-                          <span style={{ fontSize: '11px', background: 'rgba(251, 191, 36, 0.15)', color: '#fbbf24', border: '1px solid rgba(251, 191, 36, 0.3)', padding: '3px 8px', borderRadius: '6px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                            ★ Competitor Model
-                          </span>
-                        )}
-                        {isTie && (
-                          <span style={{ fontSize: '11px', background: 'rgba(255, 255, 255, 0.08)', color: '#a1a1aa', border: '1px solid rgba(255, 255, 255, 0.15)', padding: '3px 8px', borderRadius: '6px', fontWeight: 600 }}>
-                            ⚖️ Equal / Tie
-                          </span>
-                        )}
-                        {!isCiPreferred && !isCompPreferred && !isTie && (
-                          <span style={{ fontSize: '11px', color: '#71717a' }}>Pending Vote</span>
-                        )}
-                      </td>
-
-                      {/* Lock Status */}
-                      <td style={{ padding: '12px 14px', verticalAlign: 'top' }}>
-                        {item.is_locked ? (
-                          <span style={{ fontSize: '11px', background: 'rgba(16, 185, 129, 0.15)', color: '#10b981', border: '1px solid rgba(16, 185, 129, 0.35)', padding: '3px 8px', borderRadius: '12px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                            🔒 Locked
-                          </span>
-                        ) : (
-                          <span style={{ fontSize: '11px', background: 'rgba(251, 191, 36, 0.1)', color: '#fbbf24', border: '1px solid rgba(251, 191, 36, 0.25)', padding: '3px 8px', borderRadius: '12px' }}>
-                            🔓 Pending
-                          </span>
-                        )}
-                      </td>
-
-                      {/* Actions */}
-                      <td style={{ padding: '12px 14px', verticalAlign: 'top' }}>
+                      <td className="num">
                         <button
                           type="button"
+                          className="btn btn-sm"
                           onClick={() => setSelectedItem(item)}
-                          style={{
-                            background: 'rgba(255, 255, 255, 0.08)',
-                            border: '1px solid rgba(255, 255, 255, 0.18)',
-                            color: '#ffffff',
-                            padding: '4px 10px',
-                            borderRadius: '6px',
-                            fontSize: '11.5px',
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '4px'
-                          }}
                         >
-                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
-                          </svg>
-                          Inspect Outputs
+                          Compare
                         </button>
                       </td>
                     </tr>
@@ -609,207 +392,115 @@ export default function UserPreferencesView() {
         </div>
       </div>
 
-      {/* Inspect Dual Outputs Modal */}
-      {selectedItem && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0, 0, 0, 0.8)',
-            backdropFilter: 'blur(8px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 100,
-            padding: '20px'
-          }}
-          onClick={() => setSelectedItem(null)}
-        >
-          <div
-            className="glass-card"
-            style={{
-              maxWidth: '920px',
-              width: '100%',
-              maxHeight: '90vh',
-              overflowY: 'auto',
-              borderRadius: '16px',
-              padding: '24px',
-              background: '#0e0e11',
-              border: '1px solid rgba(255, 255, 255, 0.18)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '18px'
-            }}
-            onClick={(e) => e.stopPropagation()}
+      {/* Native Compare Outputs Dialog */}
+      <dialog
+        ref={inspectRef}
+        className="dlg"
+        aria-labelledby="dlg-pref-title"
+        onCancel={(e) => {
+          e.preventDefault();
+          setSelectedItem(null);
+        }}
+        onClick={(e) => {
+          if (e.target === inspectRef.current) setSelectedItem(null);
+        }}
+      >
+        <div className="dlg-head">
+          <div>
+            <h2 className="t-head" id="dlg-pref-title">Compare outputs</h2>
+            <p className="t-small t-muted" style={{ marginTop: '2px' }}>
+              {selectedItem?.chat_id || 'session'} / {selectedItem?.message_id || 'turn'} · asked by{' '}
+              {selectedItem?.user_email}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Close"
+            onClick={() => setSelectedItem(null)}
           >
-            {/* Modal Header */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: '14px' }}>
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-                  <code style={{ fontSize: '11.5px', color: '#38bdf8', background: 'rgba(56,189,248,0.1)', padding: '2px 6px', borderRadius: '4px' }}>
-                    Chat: {selectedItem.chat_id}
-                  </code>
-                  <code style={{ fontSize: '11.5px', color: '#a1a1aa', background: 'rgba(255,255,255,0.06)', padding: '2px 6px', borderRadius: '4px' }}>
-                    Msg: {selectedItem.message_id}
-                  </code>
-                  {selectedItem.is_locked && (
-                    <span style={{ fontSize: '11px', color: '#10b981', background: 'rgba(16,185,129,0.15)', padding: '2px 8px', borderRadius: '10px', fontWeight: 600 }}>
-                      🔒 Choice Locked
-                    </span>
-                  )}
-                </div>
-                <h3 style={{ margin: 0, fontSize: '16px', color: '#ffffff' }}>
-                  User Question & Comparative Synthesis Inspection
-                </h3>
-                <span style={{ fontSize: '12px', color: '#a1a1aa' }}>
-                  Asked by <strong>{selectedItem.user_email}</strong> on {selectedItem.time_str || 'Recent evaluation'}
-                </span>
-              </div>
+            <Icon name="close" />
+          </button>
+        </div>
 
-              <button
-                type="button"
-                onClick={() => setSelectedItem(null)}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: '#a1a1aa',
-                  fontSize: '20px',
-                  cursor: 'pointer'
-                }}
+        <div className="dlg-body">
+          {selectedItem && (
+            <>
+              <p className="t-small t-dim" style={{ marginBottom: '4px' }}>Prompt</p>
+              <p
+                className="t-read"
+                style={{ marginBottom: '20px', fontWeight: 500, fontSize: '20px', maxWidth: '58ch' }}
               >
-                ✕
-              </button>
-            </div>
-
-            {/* Prompt Box */}
-            <div style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)', padding: '12px 16px', borderRadius: '10px' }}>
-              <span style={{ fontSize: '11px', textTransform: 'uppercase', color: '#38bdf8', fontWeight: 600, display: 'block', marginBottom: '4px' }}>
-                Prompt Query:
-              </span>
-              <p style={{ margin: 0, fontSize: '13.5px', color: '#ffffff', whiteSpace: 'pre-wrap' }}>
                 {selectedItem.query}
               </p>
-            </div>
 
-            {/* Dual Outputs Grid */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(350px, 1fr))', gap: '16px' }}>
-              
-              {/* Competitor Output */}
-              <div
-                style={{
-                  background: 'rgba(18, 18, 20, 0.95)',
-                  border: selectedItem.preferred_model === 'competitor' ? '2px solid #10b981' : '1px solid rgba(255,255,255,0.12)',
-                  borderRadius: '12px',
-                  padding: '16px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '10px'
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: '8px' }}>
-                  <strong style={{ fontSize: '13.5px', color: '#ffffff' }}>
-                    {selectedItem.competitor_model || 'Competitor Model'}
-                  </strong>
-                  <span style={{ fontSize: '11px', color: '#10b981', fontFamily: 'JetBrains Mono' }}>
-                    ⚡ {selectedItem.competitor_latency_ms || 780} ms
-                  </span>
-                </div>
-                <div style={{ fontSize: '12.5px', color: '#e4e4e7', lineHeight: 1.6, whiteSpace: 'pre-wrap', maxHeight: '280px', overflowY: 'auto' }}>
-                  <OutputViewer 
-                    chatId={selectedItem.chat_id}
-                    messageId={selectedItem.message_id}
-                    dataKey="chatgpt_response"
-                    fallbackContent={selectedItem.competitor_response}
-                    defaultText="Standard ungrounded baseline output provided to the user." 
-                  />
-                </div>
+              <div className="cmp">
+                <section className="paper">
+                  <header className="ans-head">
+                    <span className="badge">A</span>
+                    <span className="ans-name">Baseline</span>
+                    <span className="ans-model">{selectedItem.competitor_model || 'GPT-4o'}</span>
+                    <div className="ans-metrics">
+                      <span>
+                        <Icon name="clock" />
+                        {selectedItem.competitor_latency_ms
+                          ? `${(selectedItem.competitor_latency_ms / 1000).toFixed(2)} s`
+                          : '—'}
+                      </span>
+                    </div>
+                  </header>
+                  <div className="ans-body" style={{ paddingBottom: '18px' }}>
+                    <PayloadText
+                      chatId={selectedItem.chat_id}
+                      messageId={selectedItem.message_id}
+                      dataKey="chatgpt_response"
+                      fallbackContent={selectedItem.competitor_response}
+                      defaultText="Baseline response body unavailable."
+                    />
+                  </div>
+                </section>
+
+                <section className="paper">
+                  <header className="ans-head">
+                    <span className="badge badge-b">B</span>
+                    <span className="ans-name">Community Intelligence</span>
+                    <div className="ans-metrics">
+                      <span>
+                        <Icon name="clock" />
+                        {selectedItem.ci_latency_ms
+                          ? `${(selectedItem.ci_latency_ms / 1000).toFixed(2)} s`
+                          : '—'}
+                      </span>
+                    </div>
+                  </header>
+                  <div className="ans-body" style={{ paddingBottom: '18px' }}>
+                    <PayloadText
+                      chatId={selectedItem.chat_id}
+                      messageId={selectedItem.message_id}
+                      dataKey="detailed_synthesis"
+                      fallbackContent={selectedItem.ci_response}
+                      defaultText="Community Intelligence synthesis unavailable."
+                    />
+                  </div>
+                </section>
               </div>
 
-              {/* CI Pipeline Output */}
-              <div
-                style={{
-                  background: 'rgba(18, 18, 20, 0.95)',
-                  border: selectedItem.preferred_model === 'ci_pipeline' ? '2px solid #38bdf8' : '1px solid rgba(255,255,255,0.12)',
-                  borderRadius: '12px',
-                  padding: '16px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '10px'
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: '8px' }}>
-                  <strong style={{ fontSize: '13.5px', color: '#38bdf8' }}>
-                    Community Intelligence Pipeline (6-Layer)
-                  </strong>
-                  <span style={{ fontSize: '11px', color: '#38bdf8', fontFamily: 'JetBrains Mono' }}>
-                    ⚡ {selectedItem.ci_latency_ms || 1120} ms
-                  </span>
-                </div>
-                <div style={{ fontSize: '12.5px', color: '#e4e4e7', lineHeight: 1.6, whiteSpace: 'pre-wrap', maxHeight: '280px', overflowY: 'auto' }}>
-                  <OutputViewer 
-                    chatId={selectedItem.chat_id}
-                    messageId={selectedItem.message_id}
-                    dataKey="headline_answer"
-                    fallbackContent={selectedItem.ci_response} 
-                    defaultText="Synthesized multi-source community consensus response with empirical evidence grounding." 
-                  />
-                </div>
+              <div className="verdict" style={{ marginTop: '20px' }}>
+                <b>Preferred:</b> {prefLabel(selectedItem.preferred_model).text}
+                <span className={`status ${selectedItem.is_locked ? 'status-ok' : 'status-idle'}`}>
+                  {selectedItem.is_locked ? 'Locked' : 'Not locked yet'}
+                </span>
               </div>
-
-            </div>
-
-            {/* Modal Footer / Preference Verdict */}
-            <div
-              style={{
-                background: 'rgba(0,0,0,0.5)',
-                border: '1px solid rgba(255,255,255,0.08)',
-                padding: '12px 16px',
-                borderRadius: '10px',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: '10px'
-              }}
-            >
-              <div>
-                <span style={{ fontSize: '11px', color: '#a1a1aa', textTransform: 'uppercase', fontWeight: 600 }}>User Preference Verdict:</span>
-                <strong style={{ fontSize: '13.5px', color: '#ffffff', display: 'block', marginTop: '2px' }}>
-                  {selectedItem.preferred_model === 'ci_pipeline'
-                    ? '★ Community Intelligence Pipeline Preferred'
-                    : selectedItem.preferred_model === 'competitor'
-                    ? `★ ${selectedItem.competitor_model || 'Competitor'} Preferred`
-                    : '⚖️ Equal / Tie Evaluated'}
-                </strong>
-                {selectedItem.comment && (
-                  <p style={{ margin: '4px 0 0', fontSize: '11.5px', color: '#a1a1aa' }}>
-                    User Note: "{selectedItem.comment}"
-                  </p>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setSelectedItem(null)}
-                className="btn-primary"
-                style={{
-                  padding: '6px 16px',
-                  borderRadius: '8px',
-                  fontSize: '12.5px',
-                  background: '#ffffff',
-                  color: '#000000',
-                  fontWeight: 600,
-                  cursor: 'pointer'
-                }}
-              >
-                Close Audit View
-              </button>
-            </div>
-
-          </div>
+            </>
+          )}
         </div>
-      )}
 
-    </div>
+        <div className="dlg-foot">
+          <button type="button" className="btn" onClick={() => setSelectedItem(null)}>
+            Close
+          </button>
+        </div>
+      </dialog>
+    </section>
   );
 }

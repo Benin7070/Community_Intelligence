@@ -64,6 +64,26 @@ services:
       - key: GITHUB_TOKEN
         sync: false
 
+      # Cloudflare R2 Storage (Required for r2:// chat payloads)
+      - key: R2_ENDPOINT_URL
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET_NAME
+        value: community-intel-chats
+
+      # CORS & Frontend Origins (Production)
+      - key: FRONTEND_URL
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+
+      # Admin Health Alerts
+      - key: ADMIN_EMAILS
+        sync: false
+
   # =========================================================================
   # 2. Vite React Frontend (Static Site with SPA Routing)
   # =========================================================================
