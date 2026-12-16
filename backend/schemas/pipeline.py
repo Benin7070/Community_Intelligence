@@ -71,7 +71,7 @@ class QueryRoutingInfo(BaseModel):
     rationale: str = "Query requires empirical community consensus and edge-case resolution."
 
 class UncertaintyCalibration(BaseModel):
-    confidence_score: float = 0.92
+    confidence_score: float = 0.0
     epistemic_uncertainty: float = 0.12 # lack of evidence
     aleatoric_uncertainty: float = 0.08 # noisy community conflict
     abstention_flag: bool = False
@@ -82,7 +82,7 @@ class ConflictInference(BaseModel):
     conflict_detected: bool = False
     competing_viewpoints: List[str] = Field(default_factory=list)
     resolution_strategy: str = "Contextual Qualification (Version/Platform)"
-    consensus_rate: float = 0.88
+    consensus_rate: float = 0.0
 
 class ConsensusCluster(BaseModel):
     cluster_id: str

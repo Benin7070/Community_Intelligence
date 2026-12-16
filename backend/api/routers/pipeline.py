@@ -181,12 +181,18 @@ async def run_query(
                 competitor_tokens = 0
             competitor_latency_ms = round((time.time() - comp_start) * 1000)
 
-            real_sources_count = sum(
-                len((v or {}).get("data", {}).get("items", []))
-                for k, v in (m1_data or {}).items()
-                if not str(k).startswith("_") and isinstance(v, dict)
+            from pipeline.real_response_builder import build_real_mode_structured_payload
+            real_structured = build_real_mode_structured_payload(
+                query=request.query,
+                m1_data=m1_data,
+                m2_data=m2_data,
+                m3_data=m3_data,
+                m4_data=m4_data,
+                m5_data=m5_data,
             )
-            real_claims_count = len((m2_data or {}).get("claims", []))
+
+            real_sources_count = sum(real_structured["sources_summary"].values())
+            real_claims_count = sum(len(c.claims) for c in real_structured["consensus_clusters"])
             real_conf_pct = (m5_data or {}).get("bayesian_confidence")
             real_conf_score = (float(real_conf_pct) / 100.0) if real_conf_pct is not None else None
             real_abstain = (m5_data or {}).get("guard_action") == "HALT_PIPELINE"
@@ -262,7 +268,13 @@ async def run_query(
             final_response.message_id = message_id
             final_response.competitor_model = competitor_model
         else:
-            from schemas.pipeline import QueryResponse, QueryRoutingInfo
+            from schemas.pipeline import (
+                ConflictInference,
+                ProvenanceGraph,
+                QueryResponse,
+                QueryRoutingInfo,
+            )
+            structured = real_structured if 'real_structured' in locals() else {}
             final_response = QueryResponse(
                 query=request.query,
                 headline_answer=headline_answer,
@@ -276,10 +288,15 @@ async def run_query(
                 competitor_model=competitor_model,
                 chat_id=chat_id,
                 message_id=message_id,
-                routing=QueryRoutingInfo(
+                routing=structured.get("routing") or QueryRoutingInfo(
                     intent="general_rag",
                     domain="General"
-                )
+                ),
+                consensus_clusters=structured.get("consensus_clusters") or [],
+                provenance_graph=structured.get("provenance_graph") or ProvenanceGraph(),
+                conflict_summary=structured.get("conflict_summary") or ConflictInference(),
+                sources_summary=structured.get("sources_summary") or {},
+                caveats=structured.get("caveats") or [],
             )
         
         # Step 3: Complete execution

@@ -168,9 +168,17 @@ export default function ChatTurnItem({
 
   const clusters = localData?.consensus_clusters || [];
   const primaryCluster = clusters[0] || null;
-  const rawConfidence = primaryCluster?.confidence_score ?? primaryCluster?.uncertainty?.confidence_score ?? 0.88;
-  const confidencePercent = Math.max(0, Math.min(100, Math.round(rawConfidence * 100)));
-  const clusterStatus = primaryCluster?.status || 'supported';
+  const rawConfidence =
+    primaryCluster?.confidence_score ??
+    primaryCluster?.uncertainty?.confidence_score ??
+    null;
+  const hasCalibratedConfidence =
+    rawConfidence !== null && Number.isFinite(Number(rawConfidence));
+  const confidencePercent = hasCalibratedConfidence
+    ? Math.max(0, Math.min(100, Math.round(Number(rawConfidence) * 100)))
+    : null;
+  const clusterStatus =
+    primaryCluster?.status || (hasCalibratedConfidence ? 'supported' : 'uncalibrated');
   const abstained = clusterStatus === 'abstain' || primaryCluster?.uncertainty?.abstention_flag;
 
   const compModel = localData?.competitor_model || competitorModel || 'gpt-4o-mini';
@@ -358,12 +366,12 @@ export default function ChatTurnItem({
           </div>
         </div>
         <EvidenceTraceModal
-        open={traceOpen}
-        onClose={() => setTraceOpen(false)}
-        data={localData}
-        query={query}
-      />
-    </article>
+          open={traceOpen}
+          onClose={() => setTraceOpen(false)}
+          data={localData}
+          query={query}
+        />
+      </article>
     );
   }
 
@@ -606,19 +614,29 @@ export default function ChatTurnItem({
                 <div className="conf-read">
                   <span className="lbl">Confidence</span>
                   <span className="big">
-                    {confidencePercent}
-                    <small>%</small>
+                    {hasCalibratedConfidence ? (
+                      <>
+                        {confidencePercent}
+                        <small>%</small>
+                      </>
+                    ) : (
+                      <span className="t-muted">—</span>
+                    )}
                   </span>
                 </div>
                 <div>
                   <div
                     className="ruler"
-                    style={{ '--v': confidencePercent }}
+                    style={{ '--v': confidencePercent ?? 0 }}
                     role="img"
-                    aria-label={`Confidence ${confidencePercent} out of 100`}
+                    aria-label={
+                      hasCalibratedConfidence
+                        ? `Confidence ${confidencePercent} out of 100`
+                        : 'Confidence uncalibrated'
+                    }
                   >
                     <div className="ruler-track">
-                      <i className="ruler-mark" />
+                      {hasCalibratedConfidence && <i className="ruler-mark" />}
                     </div>
                     <div className="ruler-scale">
                       <span>0</span>
@@ -628,14 +646,22 @@ export default function ChatTurnItem({
                   </div>
                 </div>
                 <span
-                  className={`tag ${abstained || clusterStatus === 'contradicted' ? 'tag-red' : 'tag-mark'}`}
+                  className={`tag ${
+                    !hasCalibratedConfidence
+                      ? ''
+                      : abstained || clusterStatus === 'contradicted'
+                        ? 'tag-red'
+                        : 'tag-mark'
+                  }`}
                   style={{ width: 'max-content' }}
                 >
-                  {abstained
-                    ? 'Abstained · insufficient consensus'
-                    : clusterStatus === 'contradicted'
-                      ? `Contested across ${evidenceItems.length || 1} claims`
-                      : `Supported by ${evidenceItems.length} ${evidenceItems.length === 1 ? 'claim' : 'claims'}`}
+                  {!hasCalibratedConfidence
+                    ? 'Uncalibrated · no cluster telemetry'
+                    : abstained
+                      ? 'Abstained · insufficient consensus'
+                      : clusterStatus === 'contradicted'
+                        ? `Contested across ${evidenceItems.length || 1} claims`
+                        : `Supported by ${evidenceItems.length} ${evidenceItems.length === 1 ? 'claim' : 'claims'}`}
                 </span>
               </div>
 
@@ -666,7 +692,7 @@ export default function ChatTurnItem({
                       onClick={() =>
                         setExpandedAnswer({
                           title: 'Community Intelligence answer',
-                          sub: `Confidence ${confidencePercent}% · ${formatLatencySec(ciLatency)}${ciTokens > 0 ? ` · ${ciTokens} tokens` : ''}`,
+                          sub: `${hasCalibratedConfidence ? `Confidence ${confidencePercent}% · ` : 'Uncalibrated · '}${formatLatencySec(ciLatency)}${ciTokens > 0 ? ` · ${ciTokens} tokens` : ''}`,
                           markdown: localData.detailed_synthesis,
                         })
                       }

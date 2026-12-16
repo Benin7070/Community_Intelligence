@@ -6,6 +6,7 @@ export default function ConflictsCalibrationPanel({ data }) {
   const conflictSummary = data.conflict_summary || {};
   const primaryCluster =
     (data.consensus_clusters && data.consensus_clusters[0]) || null;
+  const hasCluster = Boolean(primaryCluster);
   const uncertainty = primaryCluster?.uncertainty || {};
 
   const consensusPct = Math.round(
@@ -20,24 +21,37 @@ export default function ConflictsCalibrationPanel({ data }) {
   const claimsList = primaryCluster?.claims || [];
   const viewpoints = conflictSummary.competing_viewpoints || [];
 
-  const guardStatusClass = abstained
-    ? 'status-err'
-    : confidenceScore >= 0.4
-      ? 'status-ok'
-      : 'status-warn';
-  const guardLabel = abstained
-    ? 'Abstained'
-    : confidenceScore >= 0.4
-      ? 'Cleared'
-      : 'Low confidence';
+  const guardStatusClass = !hasCluster
+    ? 'status-idle'
+    : abstained
+      ? 'status-err'
+      : confidenceScore >= 0.4
+        ? 'status-ok'
+        : 'status-warn';
+  const guardLabel = !hasCluster
+    ? 'Uncalibrated'
+    : abstained
+      ? 'Abstained'
+      : confidenceScore >= 0.4
+        ? 'Cleared'
+        : 'Low confidence';
 
   return (
     <div className="stack-lg">
       <div className="paper sheet-pad">
         <p className="summary">
-          Consensus agreement stands at <b>{consensusPct}%</b> across {evidenceList.length}{' '}
-          {evidenceList.length === 1 ? 'piece' : 'pieces'} of evaluated evidence
-          {conflictSummary.conflict_detected ? ' with competing viewpoints flagged.' : '.'}
+          {hasCluster ? (
+            <>
+              Consensus agreement stands at <b>{consensusPct}%</b> across {evidenceList.length}{' '}
+              {evidenceList.length === 1 ? 'piece' : 'pieces'} of evaluated evidence
+              {conflictSummary.conflict_detected ? ' with competing viewpoints flagged.' : '.'}
+            </>
+          ) : (
+            <>
+              No evidence cluster calibration was recorded for this response (Standard LLM mode or
+              pre-calibration turn).
+            </>
+          )}
         </p>
 
         <div className="conflict-split" style={{ marginTop: '24px' }}>

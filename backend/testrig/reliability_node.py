@@ -150,7 +150,14 @@ async def execute_reliability_node(clusters_data: Dict[str, Any], acquired_data:
     # Bayesian Uncertainty Threshold (Module 3.7)
     # Convert absolute weight into a relative Sigmoid Confidence %
     if not scored_clusters:
-        return {"ranked_solutions": []}
+        return {
+            "_meta": {
+                "status": "abstain_insufficient_evidence",
+                "top_confidence_percent": 0.0,
+                "note": "No corroborated clusters available for reliability weighting.",
+            },
+            "ranked_solutions": [],
+        }
         
     top_score = scored_clusters[0]["collective_weight_W"]
     runner_up_score = scored_clusters[1]["collective_weight_W"] if len(scored_clusters) > 1 else 0
