@@ -73,8 +73,9 @@ class SiteSettingsResponse(BaseModel):
     maintenance_message: str
     email_alerts_enabled: int
     pipeline_mode: str
+    competitor_provider: str = "openai"
     competitor_model: str
-    
+
     class Config:
         from_attributes = True
 
@@ -83,5 +84,6 @@ class SiteSettingsUpdateRequest(BaseModel):
     maintenance_message: str
     email_alerts_enabled: int
     pipeline_mode: str
+    competitor_provider: Optional[str] = None
     competitor_model: str
 

@@ -1,6 +1,34 @@
 import os
 from typing import Optional
 from config import settings
+from services.llm_registry import (
+    SUPPORTED_PROVIDERS,
+    PROVIDER_META,
+    get_cached_model_for_provider,
+    get_cached_valid_providers,
+    infer_provider_from_model,
+    normalize_provider,
+)
+
+
+def resolve_provider_model_id(
+    provider_name: str,
+    model_preference: Optional[str],
+    primary_provider: str,
+) -> str:
+    """Resolve an executable API model ID for the target provider, using cached accessible models on fallback."""
+    if provider_name == primary_provider and model_preference:
+        raw = model_preference.strip()
+        low = raw.lower()
+        if "openai (gpt-4o-mini)" in low:
+            return "gpt-4o-mini"
+        if "openai (gpt-4o)" in low:
+            return "gpt-4o"
+        if "(" not in raw and " " not in raw:
+            if low == "claude-3.5-sonnet":
+                return "claude-3-5-sonnet-20241022"
+            return raw.removeprefix("models/")
+    return get_cached_model_for_provider(None, provider_name)
 
 
 class LLMProvider:
@@ -9,24 +37,40 @@ class LLMProvider:
         self.gemini_key = os.getenv("GEMINI_API_KEY", settings.GEMINI_API_KEY)
         self.anthropic_key = os.getenv("ANTHROPIC_API_KEY", settings.ANTHROPIC_API_KEY)
 
-    def _provider_order(self, model_preference: Optional[str]) -> list[str]:
-        """Resolve preferred provider first, then configured fallbacks."""
-        all_providers = ["openai", "gemini", "anthropic"]
-        preferred = None
-        if model_preference:
-            pref = model_preference.lower()
-            if "gpt" in pref or "openai" in pref:
-                preferred = "openai"
-            elif "gemini" in pref:
-                preferred = "gemini"
-            elif "claude" in pref or "anthropic" in pref:
-                preferred = "anthropic"
+    def _provider_order(
+        self,
+        model_preference: Optional[str],
+        provider_preference: Optional[str] = None,
+    ) -> list[str]:
+        """Resolve selected provider first, then validated fallbacks (skipping cached invalid keys)."""
+        all_providers = list(SUPPORTED_PROVIDERS)
+        preferred = (
+            normalize_provider(provider_preference, model_preference)
+            if (provider_preference or model_preference)
+            else None
+        )
+        ordered = (
+            [preferred] + [p for p in all_providers if p != preferred]
+            if preferred
+            else all_providers
+        )
 
-        if preferred:
-            return [preferred] + [p for p in all_providers if p != preferred]
-        return all_providers
+        cached = get_cached_valid_providers()
+        result = []
+        for idx, p in enumerate(ordered):
+            entry = cached.get(p)
+            # Skip non-primary providers already verified invalid/missing in cache
+            if idx > 0 and entry and not entry.get("is_valid"):
+                continue
+            result.append(p)
+        return result or ordered
 
-    async def _call_openai(self, prompt: str, system_prompt: Optional[str]) -> tuple[Optional[str], int]:
+    async def _call_openai(
+        self,
+        prompt: str,
+        system_prompt: Optional[str],
+        model_id: str = "gpt-4o-mini",
+    ) -> tuple[Optional[str], int]:
         from openai import AsyncOpenAI
         client = AsyncOpenAI(api_key=self.openai_key)
         messages = []
@@ -34,7 +78,7 @@ class LLMProvider:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
         resp = await client.chat.completions.create(
-            model="gpt-4o-mini",
+            model=model_id or PROVIDER_META["openai"]["default_model"],
             messages=messages,
             temperature=0.3
         )
@@ -45,7 +89,12 @@ class LLMProvider:
             )
         return resp.choices[0].message.content, int(tokens)
 
-    async def _call_gemini(self, prompt: str, system_prompt: Optional[str]) -> tuple[Optional[str], int]:
+    async def _call_gemini(
+        self,
+        prompt: str,
+        system_prompt: Optional[str],
+        model_id: str = "gemini-2.0-flash",
+    ) -> tuple[Optional[str], int]:
         from google import genai
         from google.genai import types
         import asyncio
@@ -61,7 +110,7 @@ class LLMProvider:
 
         response = await asyncio.to_thread(
             client.models.generate_content,
-            model="gemini-2.0-flash",
+            model=model_id or PROVIDER_META["gemini"]["default_model"],
             contents=prompt,
             config=config
         )
@@ -75,11 +124,16 @@ class LLMProvider:
             )
         return response.text, int(tokens)
 
-    async def _call_anthropic(self, prompt: str, system_prompt: Optional[str]) -> tuple[Optional[str], int]:
+    async def _call_anthropic(
+        self,
+        prompt: str,
+        system_prompt: Optional[str],
+        model_id: str = "claude-3-5-sonnet-20241022",
+    ) -> tuple[Optional[str], int]:
         from anthropic import AsyncAnthropic
         client = AsyncAnthropic(api_key=self.anthropic_key)
         kwargs = {
-            "model": "claude-3-5-sonnet-20241022",
+            "model": model_id or PROVIDER_META["anthropic"]["default_model"],
             "max_tokens": 1024,
             "messages": [{"role": "user", "content": prompt}],
         }
@@ -95,9 +149,10 @@ class LLMProvider:
         self,
         prompt: str,
         system_prompt: Optional[str] = None,
-        model_preference: Optional[str] = None
+        model_preference: Optional[str] = None,
+        provider_preference: Optional[str] = None,
     ) -> tuple[Optional[str], int]:
-        """Generate completion and return (text, total_tokens) from the active provider."""
+        """Generate completion and return (text, total_tokens) using selected & cached providers."""
         key_map = {
             "openai": self.openai_key,
             "gemini": self.gemini_key,
@@ -109,13 +164,24 @@ class LLMProvider:
             "anthropic": self._call_anthropic,
         }
 
-        for provider_name in self._provider_order(model_preference):
-            if not key_map[provider_name]:
+        primary_provider = normalize_provider(provider_preference, model_preference)
+        ordered = self._provider_order(model_preference, provider_preference)
+        cached = get_cached_valid_providers()
+
+        # Skip primary only if cached explicitly invalid/missing and valid fallbacks exist
+        if ordered and ordered[0] in cached and not cached[ordered[0]].get("is_valid"):
+            valid_only = [p for p in ordered if cached.get(p, {}).get("is_valid")]
+            if valid_only:
+                ordered = valid_only
+
+        for provider_name in ordered:
+            if not key_map.get(provider_name):
                 continue
+            model_id = resolve_provider_model_id(provider_name, model_preference, primary_provider)
             try:
-                return await call_map[provider_name](prompt, system_prompt)
+                return await call_map[provider_name](prompt, system_prompt, model_id=model_id)
             except Exception as e:
-                print(f"[LLMProvider] {provider_name} generation failed: {e}")
+                print(f"[LLMProvider] {provider_name} ({model_id}) generation failed: {e}")
 
         # If no external LLM API key is configured/succeeded, signal algorithmic synthesis
         return None, 0
@@ -124,7 +190,13 @@ class LLMProvider:
         self,
         prompt: str,
         system_prompt: Optional[str] = None,
-        model_preference: Optional[str] = None
+        model_preference: Optional[str] = None,
+        provider_preference: Optional[str] = None,
     ) -> Optional[str]:
-        text, _ = await self.generate_completion_with_usage(prompt, system_prompt, model_preference)
+        text, _ = await self.generate_completion_with_usage(
+            prompt,
+            system_prompt,
+            model_preference,
+            provider_preference=provider_preference,
+        )
         return text

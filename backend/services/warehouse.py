@@ -21,14 +21,33 @@ def normalize_model(raw_model: Optional[str]) -> Tuple[str, str, str, str]:
     """Map raw competitor_model strings into (model_key, model_family, provider, display_name)."""
     raw = (raw_model or "").strip()
     low = raw.lower()
-    if "claude" in low or "anthropic" in low:
-        return ("claude-3.5-sonnet", "claude-3.5-sonnet", "anthropic", "Claude 3.5 Sonnet")
-    if "gemini" in low or "google" in low:
-        return ("gemini-1.5-pro", "gemini-1.5-pro", "gemini", "Gemini 1.5 Pro")
-    if "gpt-4o-mini" in low or not raw:
+    if not raw or low in ("openai (gpt-4o-mini)", "gpt-4o-mini"):
         return ("gpt-4o-mini", "gpt-4o-mini", "openai", "GPT-4o mini")
-    if "gpt" in low or "openai" in low:
+    if low == "gpt-4o" or "openai (gpt-4o)" in low:
         return ("gpt-4o", "gpt-4o", "openai", "GPT-4o")
+    if low.startswith("claude") or "anthropic" in low:
+        clean = raw.split("(")[-1].rstrip(")").strip() if "(" in raw else raw
+        clean_low = clean.lower()
+        if "claude-3.5-sonnet" in low or "claude-3-5-sonnet" in low:
+            return ("claude-3.5-sonnet", "claude-3.5-sonnet", "anthropic", "Claude 3.5 Sonnet")
+        return (clean_low, clean_low, "anthropic", clean)
+    if low.startswith("gemini") or low.startswith("gemma") or "google" in low:
+        clean = raw.split("(")[-1].rstrip(")").strip() if "(" in raw else raw
+        clean_low = clean.lower().removeprefix("models/")
+        if clean_low == "gemini-1.5-pro":
+            return ("gemini-1.5-pro", "gemini-1.5-pro", "gemini", "Gemini 1.5 Pro")
+        return (clean_low, clean_low, "gemini", clean)
+    if (
+        low.startswith("gpt-")
+        or low.startswith("o1")
+        or low.startswith("o3")
+        or low.startswith("o4")
+        or low.startswith("chatgpt-")
+        or "openai" in low
+    ):
+        clean = raw.split("(")[-1].rstrip(")").strip() if "(" in raw else raw
+        clean_low = clean.lower()
+        return (clean_low, clean_low, "openai", clean)
     return (low.replace(" ", "_"), "other", "custom", raw)
 
 

@@ -89,17 +89,37 @@ def ensure_soft_delete_columns():
 
 
 def ensure_site_settings_defaults():
-    """Migrate legacy 'gpt-4o' baseline selection in site_settings to 'gpt-4o-mini'."""
+    """Idempotently add provider column and migrate legacy 'gpt-4o' default to 'gpt-4o-mini'."""
     from sqlalchemy import inspect, text
 
     inspector = inspect(engine)
     if "site_settings" not in set(inspector.get_table_names()):
         return
 
+    existing_cols = {c["name"] for c in inspector.get_columns("site_settings")}
     with engine.begin() as conn:
+        if "competitor_provider" not in existing_cols:
+            conn.execute(
+                text(
+                    "ALTER TABLE site_settings "
+                    "ADD COLUMN competitor_provider VARCHAR NOT NULL DEFAULT 'openai'"
+                )
+            )
         conn.execute(
             text(
                 "UPDATE site_settings SET competitor_model = 'gpt-4o-mini' "
                 "WHERE competitor_model = 'gpt-4o'"
+            )
+        )
+        conn.execute(
+            text(
+                "UPDATE site_settings SET competitor_provider = 'anthropic' "
+                "WHERE LOWER(competitor_model) LIKE '%claude%'"
+            )
+        )
+        conn.execute(
+            text(
+                "UPDATE site_settings SET competitor_provider = 'gemini' "
+                "WHERE LOWER(competitor_model) LIKE '%gemini%'"
             )
         )

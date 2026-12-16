@@ -7,6 +7,12 @@ from sqlalchemy.orm import Session
 from database import get_db
 from models.user import User, RoleEnum, SiteSettings
 from services.warehouse import sync_user_dimension
+from services.llm_registry import (
+    check_all_providers_health,
+    get_all_provider_statuses,
+    normalize_provider,
+    validate_provider,
+)
 from security import (
     create_access_token, 
     ACCESS_TOKEN_EXPIRE_MINUTES,
@@ -412,39 +418,28 @@ async def run_system_health_checks(service: Optional[str] = None, db: Session = 
                 }
             })
             
-    # 6. LLM API Keys Check
+    # 6. LLM API Keys Check (reuses cached/live validation via llm_registry)
     if not service or service == "llm_api":
-        llm_start = time.time()
         try:
-            configured = []
-            if os.getenv("OPENAI_API_KEY", settings.OPENAI_API_KEY): configured.append("OpenAI")
-            if os.getenv("ANTHROPIC_API_KEY", settings.ANTHROPIC_API_KEY): configured.append("Anthropic")
-            if os.getenv("GEMINI_API_KEY", settings.GEMINI_API_KEY): configured.append("Gemini")
-            
-            llm_latency = round((time.time() - llm_start) * 1000)
-            is_healthy = len(configured) > 0
-            services.append({
-                "id": "llm_api",
-                "name": "LLM API Providers",
-                "type": "ai",
-                "status": "active" if is_healthy else "degraded",
-                "healthy": True, # Still healthy because we fallback to G4F
-                "latency_ms": llm_latency,
-                "message": f"{len(configured)} official provider(s) configured. G4F fallback active." if not is_healthy else f"{len(configured)} official provider(s) configured.",
-                "details": {
-                    "configured_keys": ", ".join(configured) if configured else "None (Using G4F Web Models)",
-                    "default": settings.DEFAULT_LLM_PROVIDER
-                }
-            })
+            owns_session = db is None
+            health_db = db or SessionLocal()
+            try:
+                llm_health = await check_all_providers_health(
+                    health_db,
+                    force_refresh=(service == "llm_api"),
+                )
+            finally:
+                if owns_session:
+                    health_db.close()
+            services.append(llm_health)
         except Exception as e:
-            llm_latency = round((time.time() - llm_start) * 1000)
             services.append({
                 "id": "llm_api",
                 "name": "LLM API Providers",
                 "type": "ai",
                 "status": "error",
                 "healthy": False,
-                "latency_ms": llm_latency,
+                "latency_ms": 0,
                 "message": f"LLM check failed: {str(e)}",
                 "details": {}
             })
@@ -708,15 +703,20 @@ def get_site_settings(db: Session = Depends(get_db)):
         db.add(settings)
         db.commit()
         db.refresh(settings)
-    
-    # Return dictionary to match response_model exactly
+
+    active_provider = normalize_provider(
+        getattr(settings, "competitor_provider", None),
+        settings.competitor_model,
+    )
     return {
         "maintenance_mode": 1 if settings.maintenance_mode else 0,
         "maintenance_message": settings.maintenance_message,
         "email_alerts_enabled": 1 if settings.email_alerts_enabled else 0,
         "pipeline_mode": settings.pipeline_mode,
-        "competitor_model": settings.competitor_model
+        "competitor_provider": active_provider,
+        "competitor_model": settings.competitor_model,
     }
+
 
 @router.put("/settings", response_model=SiteSettingsResponse)
 def update_site_settings(
@@ -729,22 +729,57 @@ def update_site_settings(
     if not settings:
         settings = SiteSettings(id=1)
         db.add(settings)
-    
+
+    resolved_provider = normalize_provider(request.competitor_provider, request.competitor_model)
     settings.maintenance_mode = bool(request.maintenance_mode)
     settings.maintenance_message = request.maintenance_message
     settings.email_alerts_enabled = bool(request.email_alerts_enabled)
     settings.pipeline_mode = request.pipeline_mode
+    settings.competitor_provider = resolved_provider
     settings.competitor_model = request.competitor_model
     db.commit()
     db.refresh(settings)
-    
+
     return {
         "maintenance_mode": 1 if settings.maintenance_mode else 0,
         "maintenance_message": settings.maintenance_message,
         "email_alerts_enabled": 1 if settings.email_alerts_enabled else 0,
         "pipeline_mode": settings.pipeline_mode,
-        "competitor_model": settings.competitor_model
+        "competitor_provider": getattr(settings, "competitor_provider", resolved_provider),
+        "competitor_model": settings.competitor_model,
     }
+
+
+@router.get("/providers")
+def list_llm_providers(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_admin),
+):
+    """Return cached provider validation status, key presence, and accessible model lists."""
+    site = db.query(SiteSettings).first()
+    active_model = site.competitor_model if site else "gpt-4o-mini"
+    active_provider = normalize_provider(
+        getattr(site, "competitor_provider", None) if site else None,
+        active_model,
+    )
+    return {
+        "active_provider": active_provider,
+        "active_model": active_model,
+        "providers": get_all_provider_statuses(db),
+    }
+
+
+@router.post("/providers/{provider}/validate")
+async def validate_llm_provider(
+    provider: str,
+    force_refresh: bool = False,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_admin),
+):
+    """Validate API key and fetch/cache accessible models for a specific provider."""
+    if provider.strip().lower() not in ("openai", "gemini", "anthropic"):
+        raise HTTPException(status_code=400, detail=f"Unsupported provider: {provider}")
+    return await validate_provider(db, provider, force_refresh=force_refresh)
 
 @router.post("/password-reset/request-otp")
 async def request_password_reset_otp(

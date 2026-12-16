@@ -32,11 +32,13 @@ function formatTokens(n) {
 }
 
 function modelFamilyLabel(fam) {
+  if (!fam) return 'Other baseline';
   if (fam === 'gpt-4o-mini') return 'GPT-4o mini';
   if (fam === 'gpt-4o') return 'GPT-4o';
   if (fam === 'claude-3.5-sonnet') return 'Claude 3.5 Sonnet';
   if (fam === 'gemini-1.5-pro') return 'Gemini 1.5 Pro';
-  return 'Other baseline';
+  if (fam === 'other') return 'Other baseline';
+  return fam;
 }
 
 function modelDisplayLabel(raw) {
@@ -455,10 +457,17 @@ export default function UserPreferencesView() {
                 onChange={(e) => { setModelFilter(e.target.value); setPage(1); }}
               >
                 <option value="">All baseline models</option>
-                <option value="gpt-4o-mini">GPT-4o mini</option>
-                <option value="gpt-4o">GPT-4o (legacy)</option>
-                <option value="claude-3.5-sonnet">Claude 3.5 Sonnet</option>
-                <option value="gemini-1.5-pro">Gemini 1.5 Pro</option>
+                {Array.from(
+                  new Set([
+                    'gpt-4o-mini',
+                    'gpt-4o',
+                    ...modelBreakdown.map((m) => m.model_family),
+                  ])
+                ).map((fam) => (
+                  <option key={fam} value={fam}>
+                    {fam === 'gpt-4o' ? 'GPT-4o (legacy)' : modelFamilyLabel(fam)}
+                  </option>
+                ))}
               </select>
               <span className="filter-help">Isolate runs against one baseline provider.</span>
             </div>

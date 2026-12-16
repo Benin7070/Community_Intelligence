@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime, Enum, Boolean
+from sqlalchemy import Column, Integer, String, DateTime, Enum, Boolean, Text
 import enum
 from database import Base
 from datetime import datetime
@@ -34,4 +34,20 @@ class SiteSettings(Base):
     maintenance_message = Column(String, default="The site is temporarily closed for maintenance. Please check back later.")
     email_alerts_enabled = Column(Boolean, default=True, nullable=False)
     pipeline_mode = Column(String, default="real", nullable=False)
+    competitor_provider = Column(String, default="openai", nullable=False)
     competitor_model = Column(String, default="gpt-4o-mini", nullable=False)
+
+
+class ProviderModelCache(Base):
+    __tablename__ = "provider_model_cache"
+
+    provider = Column(String, primary_key=True, index=True)
+    key_configured = Column(Boolean, default=False, nullable=False)
+    key_hash = Column(String, nullable=True)
+    key_hint = Column(String, nullable=True)
+    is_valid = Column(Boolean, default=False, nullable=False)
+    status = Column(String, default="idle", nullable=False)
+    error_message = Column(Text, nullable=True)
+    latency_ms = Column(Integer, default=0, nullable=False)
+    models_json = Column(Text, default="[]", nullable=False)
+    validated_at = Column(DateTime, nullable=True)

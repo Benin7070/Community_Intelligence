@@ -14,45 +14,55 @@ class SynthesisEngine:
         
     async def _generate_with_selected_model(self, prompt: str, system_prompt: str, selected_model: str, is_baseline: bool = False) -> str:
         import os
+        import asyncio
         from config import settings
-        
-        # 1. Official APIs
-        if "OpenAI" in selected_model and os.getenv("OPENAI_API_KEY", settings.OPENAI_API_KEY):
+        from llm.provider import resolve_provider_model_id
+        from services.llm_registry import infer_provider_from_model
+
+        provider = infer_provider_from_model(selected_model)
+        model_id = resolve_provider_model_id(provider, selected_model, provider)
+
+        # 1. Official APIs honoring selected provider & model
+        if provider == "openai" and os.getenv("OPENAI_API_KEY", settings.OPENAI_API_KEY):
             try:
                 from openai import AsyncOpenAI
                 client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY", settings.OPENAI_API_KEY))
                 resp = await client.chat.completions.create(
-                    model="gpt-4o-mini",
+                    model=model_id,
                     messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}]
                 )
                 return resp.choices[0].message.content
             except Exception as e:
-                print(f"[Synthesis] Official OpenAI failed: {e}")
-                
-        elif "Anthropic" in selected_model and os.getenv("ANTHROPIC_API_KEY", settings.ANTHROPIC_API_KEY):
+                print(f"[Synthesis] Official OpenAI ({model_id}) failed: {e}")
+
+        elif provider == "anthropic" and os.getenv("ANTHROPIC_API_KEY", settings.ANTHROPIC_API_KEY):
             try:
                 from anthropic import AsyncAnthropic
                 client = AsyncAnthropic(api_key=os.getenv("ANTHROPIC_API_KEY", settings.ANTHROPIC_API_KEY))
                 resp = await client.messages.create(
-                    model="claude-3-haiku-20240307",
+                    model=model_id,
                     max_tokens=1024,
                     system=system_prompt,
                     messages=[{"role": "user", "content": prompt}]
                 )
                 return resp.content[0].text
             except Exception as e:
-                print(f"[Synthesis] Official Anthropic failed: {e}")
-                
-        elif "Gemini" in selected_model and os.getenv("GEMINI_API_KEY", settings.GEMINI_API_KEY):
+                print(f"[Synthesis] Official Anthropic ({model_id}) failed: {e}")
+
+        elif provider == "gemini" and os.getenv("GEMINI_API_KEY", settings.GEMINI_API_KEY):
             try:
-                import google.generativeai as genai
-                import asyncio
-                genai.configure(api_key=os.getenv("GEMINI_API_KEY", settings.GEMINI_API_KEY))
-                model = genai.GenerativeModel('gemini-1.5-flash', system_instruction=system_prompt)
-                resp = await asyncio.to_thread(model.generate_content, prompt)
+                from google import genai
+                from google.genai import types
+                client = genai.Client(api_key=os.getenv("GEMINI_API_KEY", settings.GEMINI_API_KEY))
+                resp = await asyncio.to_thread(
+                    client.models.generate_content,
+                    model=model_id,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(system_instruction=system_prompt),
+                )
                 return resp.text
             except Exception as e:
-                print(f"[Synthesis] Official Gemini failed: {e}")
+                print(f"[Synthesis] Official Gemini ({model_id}) failed: {e}")
 
         # 2. Fallback to G4F
         g4f_model = "gpt-4o-mini"

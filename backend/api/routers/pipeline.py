@@ -57,7 +57,12 @@ async def run_query(
 
         chat_id = request.chat_id or f"chat_{uuid.uuid4().hex[:8]}"
         message_id = request.message_id or f"msg_{uuid.uuid4().hex[:8]}"
-        competitor_model = request.competitor_model or "gpt-4o-mini"
+        competitor_provider = getattr(settings, "competitor_provider", None) if settings else None
+        competitor_model = (
+            request.competitor_model
+            or (settings.competitor_model if settings and settings.competitor_model else None)
+            or "gpt-4o-mini"
+        )
 
         # 0. Ensure Chat exists and save User Message
         chat = db.query(Chat).filter(Chat.id == chat_id).first()
@@ -166,7 +171,11 @@ async def run_query(
             comp_start = time.time()
             try:
                 competitor_prompt = f"Please provide a comprehensive technical answer to this query: {request.query}"
-                chatgpt_response, competitor_tokens = await provider.generate_completion_with_usage(competitor_prompt, model_preference=competitor_model)
+                chatgpt_response, competitor_tokens = await provider.generate_completion_with_usage(
+                    competitor_prompt,
+                    model_preference=competitor_model,
+                    provider_preference=competitor_provider,
+                )
             except Exception as e:
                 chatgpt_response = f"Competitor Baseline failed: {str(e)}"
                 competitor_tokens = 0
@@ -226,7 +235,11 @@ async def run_query(
             await manager.broadcast({"module": "Standard LLM Generation", "status": "started", "details": {"task": "Generating generic response"}})
             
             prompt = f"You are a helpful assistant. Please answer the following query: {request.query}"
-            raw_response, std_tokens = await provider.generate_completion_with_usage(prompt, model_preference=competitor_model)
+            raw_response, std_tokens = await provider.generate_completion_with_usage(
+                prompt,
+                model_preference=competitor_model,
+                provider_preference=competitor_provider,
+            )
             
             headline_answer = "Generated via Standard LLM."
             detailed_synthesis = raw_response or "No LLM provider configured."

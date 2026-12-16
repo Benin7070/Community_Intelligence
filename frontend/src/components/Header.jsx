@@ -65,6 +65,12 @@ const MODEL_LABELS = {
   'gemini-1.5-pro': 'Gemini 1.5 Pro',
 };
 
+const PROVIDER_NAMES = {
+  openai: 'OpenAI',
+  gemini: 'Gemini',
+  anthropic: 'Anthropic',
+};
+
 export default function Header({ user, onLogout, currentView, onToggleRail }) {
   const { theme, toggleTheme } = useTheme();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -78,9 +84,14 @@ export default function Header({ user, onLogout, currentView, onToggleRail }) {
         const res = await fetch(`${AUTH_API}/settings`);
         if (!res.ok) return;
         const data = await res.json();
+        const rawMod = data.competitor_model || 'gpt-4o-mini';
+        const modLabel = MODEL_LABELS[rawMod] || rawMod;
+        const provLabel = PROVIDER_NAMES[data.competitor_provider] || '';
         setSiteMeta({
           mode: MODE_LABELS[data.pipeline_mode] || data.pipeline_mode || 'Real web search',
-          model: MODEL_LABELS[data.competitor_model] || data.competitor_model || 'GPT-4o mini',
+          model: provLabel && !modLabel.toLowerCase().includes(provLabel.toLowerCase())
+            ? `${provLabel} · ${modLabel}`
+            : modLabel,
         });
       } catch {
         // leave default labels if unavailable

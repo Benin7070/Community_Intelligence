@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { API_BASE } from '../../config';
 import { useTheme } from '../../context/ThemeContext';
+import Icon from '../../components/common/Icon';
 
 const PIPELINE_MODES = [
   { id: 'llm', label: 'Standard LLM' },
@@ -8,11 +9,39 @@ const PIPELINE_MODES = [
   { id: 'real', label: 'Community Intelligence, real web search' },
 ];
 
-const BASELINE_MODELS = [
-  { id: 'gpt-4o-mini', label: 'GPT-4o mini' },
-  { id: 'claude-3.5-sonnet', label: 'Claude 3.5 Sonnet' },
-  { id: 'gemini-1.5-pro', label: 'Gemini 1.5 Pro' },
+const PROVIDERS = [
+  { id: 'openai', label: 'OpenAI' },
+  { id: 'gemini', label: 'Google Gemini' },
+  { id: 'anthropic', label: 'Anthropic' },
 ];
+
+function providerStatusBadge(info, isChecking) {
+  if (isChecking) return { cls: 'status-pend', label: 'Validating key & loading models…' };
+  if (!info || info.status === 'untested' || info.status === 'idle') {
+    return {
+      cls: 'status-idle',
+      label: info?.key_configured ? 'Key present — click to validate' : 'Not tested',
+    };
+  }
+  if (info.status === 'missing' || !info.key_configured) {
+    return { cls: 'status-err', label: `${info?.env_var || 'API key'} missing` };
+  }
+  if (info.is_valid) {
+    const count = info.models?.length || 0;
+    return {
+      cls: 'status-ok',
+      label: `Valid · ${count} accessible ${count === 1 ? 'model' : 'models'}`,
+    };
+  }
+  return { cls: 'status-err', label: 'Validation failed' };
+}
+
+function formatValidatedTime(iso) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
 
 export default function ControlCenterView() {
   const { showToast } = useTheme();
@@ -21,25 +50,111 @@ export default function ControlCenterView() {
     maintenance_message: 'Site is under maintenance.',
     email_alerts_enabled: 1,
     pipeline_mode: 'real',
+    competitor_provider: 'openai',
     competitor_model: 'gpt-4o-mini',
   });
   const [settingsLoading, setSettingsLoading] = useState(false);
 
-  const fetchSettings = useCallback(async () => {
-    try {
-      const res = await fetch(`${API_BASE}/auth/settings`);
-      if (res.ok) {
-        const data = await res.json();
-        setSiteSettings(data);
-      }
-    } catch (err) {
-      console.error('Failed to load site settings', err);
+  const [selectedProvider, setSelectedProvider] = useState('openai');
+  const [draftModel, setDraftModel] = useState('gpt-4o-mini');
+  const [providerMap, setProviderMap] = useState({});
+  const [validatingProvider, setValidatingProvider] = useState(null);
+
+  const pickBestModelForProvider = useCallback((info, preferredModel) => {
+    const models = info?.models || [];
+    if (!models.length) return info?.default_model || '';
+    if (preferredModel && models.some((m) => m.id === preferredModel)) {
+      return preferredModel;
     }
+    if (info?.default_model && models.some((m) => m.id === info.default_model)) {
+      return info.default_model;
+    }
+    return models[0].id;
   }, []);
 
+  const validateProvider = useCallback(
+    async (providerId, forceRefresh = false, preferredModelOverride = null) => {
+      setValidatingProvider(providerId);
+      try {
+        const token = localStorage.getItem('auth_token');
+        const res = await fetch(
+          `${API_BASE}/auth/providers/${providerId}/validate?force_refresh=${forceRefresh ? 'true' : 'false'}`,
+          {
+            method: 'POST',
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+          }
+        );
+        if (!res.ok) {
+          throw new Error(`Provider validation failed (HTTP ${res.status}).`);
+        }
+        const info = await res.json();
+        setProviderMap((prev) => ({ ...prev, [providerId]: info }));
+        setDraftModel((prevModel) =>
+          pickBestModelForProvider(info, preferredModelOverride ?? prevModel)
+        );
+        if (forceRefresh) {
+          showToast(
+            info.is_valid
+              ? `${info.name} validated (${info.models?.length || 0} models)`
+              : info.error_message || `${info.name} validation failed`
+          );
+        }
+        return info;
+      } catch (err) {
+        showToast(err.message || 'Could not validate provider.');
+        return null;
+      } finally {
+        setValidatingProvider(null);
+      }
+    },
+    [pickBestModelForProvider, showToast]
+  );
+
+  const loadInitialState = useCallback(async () => {
+    try {
+      const token = localStorage.getItem('auth_token');
+      const [settingsRes, providersRes] = await Promise.all([
+        fetch(`${API_BASE}/auth/settings`),
+        fetch(`${API_BASE}/auth/providers`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        }),
+      ]);
+
+      let activeProv = 'openai';
+      let activeMod = 'gpt-4o-mini';
+
+      if (settingsRes.ok) {
+        const sData = await settingsRes.json();
+        setSiteSettings(sData);
+        activeProv = sData.competitor_provider || 'openai';
+        activeMod = sData.competitor_model || 'gpt-4o-mini';
+        setSelectedProvider(activeProv);
+        setDraftModel(activeMod);
+      }
+
+      if (providersRes.ok) {
+        const pData = await providersRes.json();
+        const nextMap = {};
+        (pData.providers || []).forEach((p) => {
+          nextMap[p.provider] = p;
+        });
+        setProviderMap(nextMap);
+
+        const activeInfo = nextMap[activeProv];
+        if (activeInfo?.is_valid && activeInfo.models?.length) {
+          setDraftModel(pickBestModelForProvider(activeInfo, activeMod));
+        } else if (activeInfo && (activeInfo.status === 'untested' || activeInfo.status === 'idle') && activeInfo.key_configured) {
+          validateProvider(activeProv, false, activeMod);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load control center state', err);
+    }
+  }, [pickBestModelForProvider, validateProvider]);
+
   useEffect(() => {
-    fetchSettings();
-  }, [fetchSettings]);
+    loadInitialState();
+  }, [loadInitialState]);
 
   const handleUpdateSettings = async (updates, feedbackLabel = 'Settings saved') => {
     setSettingsLoading(true);
@@ -62,12 +177,49 @@ export default function ControlCenterView() {
       setSiteSettings(data);
       window.dispatchEvent(new Event('ci-settings-updated'));
       showToast(feedbackLabel);
+      return data;
     } catch (err) {
       showToast(err.message);
+      return null;
     } finally {
       setSettingsLoading(false);
     }
   };
+
+  const handleSwitchProvider = async (providerId) => {
+    setSelectedProvider(providerId);
+    const existing = providerMap[providerId];
+    const preferred =
+      providerId === siteSettings.competitor_provider ? siteSettings.competitor_model : null;
+
+    if (existing && (existing.status === 'valid' || existing.status === 'invalid' || existing.status === 'missing')) {
+      setDraftModel(pickBestModelForProvider(existing, preferred));
+      // Ensure cache stays warm & fresh via backend cache endpoint if previously untested/invalid not yet locked
+      if (existing.is_valid) return;
+    }
+    await validateProvider(providerId, false, preferred);
+  };
+
+  const handleModelChange = async (e) => {
+    const nextModel = e.target.value;
+    setDraftModel(nextModel);
+    if (selectedProvider === siteSettings.competitor_provider) {
+      await handleUpdateSettings(
+        { competitor_provider: selectedProvider, competitor_model: nextModel },
+        `Baseline model: ${nextModel}`
+      );
+    }
+  };
+
+  const activeInfo = providerMap[selectedProvider];
+  const isChecking = validatingProvider === selectedProvider;
+  const badge = providerStatusBadge(activeInfo, isChecking);
+  const accessibleModels = activeInfo?.models || [];
+  const activeProvMeta = PROVIDERS.find((p) => p.id === (siteSettings.competitor_provider || 'openai'));
+  const needsApply =
+    Boolean(activeInfo?.is_valid && accessibleModels.length > 0 && draftModel) &&
+    (selectedProvider !== siteSettings.competitor_provider ||
+      draftModel !== siteSettings.competitor_model);
 
   return (
     <section className="view" aria-label="Control center">
@@ -101,28 +253,135 @@ export default function ControlCenterView() {
           </div>
         </div>
 
-        {/* Baseline model */}
+        {/* Baseline Provider & Accessible Model Selector */}
         <div className="setting">
           <div>
-            <h2 className="t-sub">Baseline model</h2>
-            <p>The standard model shown in Answer A alongside Community Intelligence.</p>
+            <h2 className="t-sub">Baseline provider &amp; model</h2>
+            <p>
+              Switch providers to validate API keys, discover accessible models, and set the cached
+              Answer A baseline used across queries.
+            </p>
+            <p className="hint" style={{ marginTop: '10px' }}>
+              Active in system:{' '}
+              <strong style={{ color: 'var(--ink)' }}>
+                {activeProvMeta?.label || siteSettings.competitor_provider}
+              </strong>{' '}
+              · <span className="code">{siteSettings.competitor_model}</span>
+            </p>
           </div>
+
           <div className="setting-ctl">
-            <div className="seg" role="radiogroup" aria-label="Baseline model">
-              {BASELINE_MODELS.map((m) => (
+            <div className="seg" role="radiogroup" aria-label="Baseline provider">
+              {PROVIDERS.map((p) => {
+                const pInfo = providerMap[p.id];
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selectedProvider === p.id}
+                    disabled={settingsLoading}
+                    onClick={() => handleSwitchProvider(p.id)}
+                  >
+                    {p.label}
+                    {pInfo?.is_valid ? ` (${pInfo.models?.length || 0})` : ''}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="provider-box" aria-live="polite">
+              <div className="provider-head">
+                <span className={`status ${badge.cls}`}>{badge.label}</span>
                 <button
-                  key={m.id}
                   type="button"
-                  role="radio"
-                  aria-checked={siteSettings.competitor_model === m.id}
-                  disabled={settingsLoading}
+                  className="btn btn-sm"
+                  disabled={Boolean(validatingProvider)}
                   onClick={() =>
-                    handleUpdateSettings({ competitor_model: m.id }, `Baseline model: ${m.label}`)
+                    validateProvider(
+                      selectedProvider,
+                      true,
+                      selectedProvider === siteSettings.competitor_provider
+                        ? siteSettings.competitor_model
+                        : draftModel
+                    )
                   }
                 >
-                  {m.label}
+                  <Icon name="refresh" />
+                  <span>{isChecking ? 'Testing…' : 'Re-test & refresh'}</span>
                 </button>
-              ))}
+              </div>
+
+              {activeInfo && (
+                <div className="provider-meta">
+                  <span className="tag">
+                    {activeInfo.key_configured
+                      ? `Key: ${activeInfo.key_hint || 'configured'}`
+                      : `${activeInfo.env_var} missing`}
+                  </span>
+                  {activeInfo.latency_ms > 0 && (
+                    <span className="tag code">{activeInfo.latency_ms} ms</span>
+                  )}
+                  {activeInfo.from_cache && (
+                    <span className="tag tag-mark">Cached check</span>
+                  )}
+                  {formatValidatedTime(activeInfo.validated_at) && (
+                    <span className="t-xs t-dim">
+                      Checked {formatValidatedTime(activeInfo.validated_at)}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {activeInfo?.error_message && !activeInfo.is_valid && (
+                <div className="field-error">
+                  <span>{activeInfo.error_message}</span>
+                </div>
+              )}
+
+              {activeInfo?.is_valid && accessibleModels.length > 0 && (
+                <div className="field" style={{ gap: '6px' }}>
+                  <label htmlFor="cc-model-select">
+                    Accessible {activeInfo.name} models
+                  </label>
+                  <div className="model-pick-row">
+                    <select
+                      id="cc-model-select"
+                      className="select select-sm"
+                      value={draftModel}
+                      disabled={settingsLoading || isChecking}
+                      onChange={handleModelChange}
+                    >
+                      {accessibleModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.display_name && m.display_name !== m.id
+                            ? `${m.display_name} (${m.id})`
+                            : m.id}
+                        </option>
+                      ))}
+                    </select>
+
+                    {needsApply && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={settingsLoading || isChecking}
+                        onClick={() =>
+                          handleUpdateSettings(
+                            {
+                              competitor_provider: selectedProvider,
+                              competitor_model: draftModel,
+                            },
+                            `Active baseline set: ${activeInfo.name} · ${draftModel}`
+                          )
+                        }
+                      >
+                        Apply as active baseline
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
