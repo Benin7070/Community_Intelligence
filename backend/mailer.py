@@ -1,12 +1,96 @@
 import smtplib
+import socket
 import ssl
 import asyncio
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from typing import Optional
 import httpx
 
 from config import settings
+
+
+def _connect_smtp_resilient(
+    host: str,
+    port: int,
+    *,
+    per_ip_timeout: float = 3.5,
+    use_ssl: bool = False,
+):
+    """Connect to an SMTP server racing IPv4-first candidates to bypass unresponsive round-robin IPs."""
+    candidates = []
+    for family in (socket.AF_INET, socket.AF_INET6):
+        try:
+            infos = socket.getaddrinfo(host, port, family=family, type=socket.SOCK_STREAM)
+            for _, _, _, _, sockaddr in infos:
+                ip = sockaddr[0]
+                if ip not in candidates:
+                    candidates.append(ip)
+        except OSError:
+            continue
+
+    pool = candidates[:8]
+    if not pool:
+        raise TimeoutError(f"No addresses resolved for {host}:{port}")
+
+    def _try_one(ip: str):
+        if use_ssl:
+            context = ssl.create_default_context()
+            server = smtplib.SMTP_SSL(timeout=per_ip_timeout, context=context)
+        else:
+            server = smtplib.SMTP(timeout=per_ip_timeout)
+        server._host = host
+        code, msg = server.connect(ip, port)
+        if code and code >= 400:
+            try:
+                server.close()
+            except Exception:
+                pass
+            raise smtplib.SMTPConnectError(code, msg)
+        return server, code, msg.decode("utf-8", errors="ignore")
+
+    winner_fut = None
+    winner_res = None
+    last_err = None
+
+    def _close_unclaimed(d_fut):
+        if d_fut.cancelled():
+            return
+        try:
+            res = d_fut.result()
+        except Exception:
+            return
+        try:
+            res[0].close()
+        except Exception:
+            pass
+
+    executor = ThreadPoolExecutor(max_workers=min(8, len(pool)))
+    futures = [executor.submit(_try_one, ip) for ip in pool]
+
+    try:
+        for fut in as_completed(futures, timeout=per_ip_timeout + 0.5):
+            try:
+                res = fut.result()
+                if winner_fut is None:
+                    winner_fut = fut
+                    winner_res = res
+                    break
+            except Exception as exc:
+                last_err = exc
+    except Exception as exc:
+        last_err = exc
+    finally:
+        for f in futures:
+            if f is not winner_fut:
+                f.add_done_callback(_close_unclaimed)
+        executor.shutdown(wait=False, cancel_futures=True)
+
+    if winner_res is not None:
+        return winner_res
+
+    raise last_err or TimeoutError(f"Could not connect to {host}:{port}")
 
 def _build_otp_html(otp: str, recipient_email: str) -> str:
     return f"""<!DOCTYPE html>
@@ -80,24 +164,24 @@ def _send_smtp_sync(from_addr: str, to_addr: str, msg: MIMEMultipart) -> bool:
     user = settings.SMTP_USER
     password = settings.SMTP_PASSWORD
 
-    if port == 465:
-        context = ssl.create_default_context()
-        with smtplib.SMTP_SSL(host, port, context=context, timeout=12.0) as server:
-            if user and password:
-                server.login(user, password)
-            server.sendmail(from_addr, [to_addr], msg.as_string())
-    else:
-        with smtplib.SMTP(host, port, timeout=12.0) as server:
-            server.ehlo()
+    server, _, _ = _connect_smtp_resilient(
+        host,
+        port,
+        per_ip_timeout=5.0,
+        use_ssl=(port == 465),
+    )
+    with server:
+        server.ehlo()
+        if port != 465:
             try:
                 context = ssl.create_default_context()
                 server.starttls(context=context)
                 server.ehlo()
             except Exception as e:
                 print(f"[Mailer] STARTTLS notice: {e}")
-            if user and password:
-                server.login(user, password)
-            server.sendmail(from_addr, [to_addr], msg.as_string())
+        if user and password:
+            server.login(user, password)
+        server.sendmail(from_addr, [to_addr], msg.as_string())
     return True
 
 async def _send_smtp2go_api(from_email: str, from_name: str, to_email: str, subject: str, html_body: str, text_body: str) -> bool:
@@ -209,9 +293,8 @@ async def send_otp_email(to_email: str, otp: str) -> bool:
     return True
 
 async def check_smtp_health() -> dict:
-    """Test connectivity to SMTP2GO service and measure handshake latency."""
+    """Test SMTP2GO HTTPS REST API and IPv4-first SMTP handshake connectivity."""
     import time
-    import socket
 
     start = time.time()
     has_api_key = bool(settings.SMTP2GO_API_KEY)
@@ -229,37 +312,128 @@ async def check_smtp_health() -> dict:
                 "host": settings.SMTP_HOST,
                 "port": settings.SMTP_PORT,
                 "auth_type": "None",
-                "from_email": settings.SMTP_FROM_EMAIL or "Not set"
-            }
+                "from_email": settings.SMTP_FROM_EMAIL or "Not set",
+            },
         }
 
-    # Test TCP and SMTP handshake to SMTP2GO
+    api_verified = False
+    api_err_msg = None
+    if has_api_key:
+        try:
+            url = settings.SMTP_BASE_URL.rstrip("/") + "/stats/email_summary"
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                resp = await client.post(url, json={"api_key": settings.SMTP2GO_API_KEY})
+            body = (
+                resp.json()
+                if resp.headers.get("content-type", "").startswith("application/json")
+                else {}
+            )
+            err_code = (body.get("data") or {}).get("error_code") or ""
+            if resp.status_code == 200 or "ENDPOINT_PERMISSION_DENIED" in err_code:
+                api_verified = True
+            elif "API_EXCEPTION" in err_code or resp.status_code in (401, 403):
+                api_err_msg = (body.get("data") or {}).get("error") or (
+                    f"SMTP2GO API key rejected (HTTP {resp.status_code})"
+                )
+            else:
+                api_err_msg = f"SMTP2GO API check returned HTTP {resp.status_code}"
+        except Exception as exc:
+            err_txt = str(exc).strip() or type(exc).__name__
+            api_err_msg = f"SMTP2GO HTTPS API check failed: {err_txt}"
+
+    if has_api_key and not api_verified and not has_smtp_creds:
+        latency = round((time.time() - start) * 1000)
+        return {
+            "name": "SMTP2GO Email Gateway",
+            "type": "email",
+            "status": "error",
+            "healthy": False,
+            "latency_ms": latency,
+            "message": api_err_msg or "SMTP2GO API check failed.",
+            "details": {
+                "base_url": settings.SMTP_BASE_URL,
+                "auth_type": "SMTP2GO REST API",
+                "from_email": settings.SMTP_FROM_EMAIL or "Not set",
+            },
+        }
+
     def _test_handshake():
-        s = smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=5.0)
-        code, msg = s.ehlo()
-        s.quit()
-        return code, msg.decode('utf-8', errors='ignore')
+        server, banner_code, banner_msg = _connect_smtp_resilient(
+            settings.SMTP_HOST,
+            settings.SMTP_PORT,
+            per_ip_timeout=2.5,
+            use_ssl=(settings.SMTP_PORT == 465),
+        )
+        try:
+            ehlo_code, ehlo_msg = server.ehlo()
+            return ehlo_code or banner_code, ehlo_msg.decode("utf-8", errors="ignore") or banner_msg
+        finally:
+            try:
+                server.quit()
+            except Exception:
+                pass
 
     try:
-        code, msg = await asyncio.to_thread(_test_handshake)
+        code, _ = await asyncio.to_thread(_test_handshake)
         latency = round((time.time() - start) * 1000)
+        if has_api_key and not api_verified:
+            return {
+                "name": "SMTP2GO Email Gateway",
+                "type": "email",
+                "status": "degraded",
+                "healthy": True,
+                "latency_ms": latency,
+                "message": f"SMTP handshake OK (Code {code}), but REST API check warned: {api_err_msg}",
+                "details": {
+                    "host": settings.SMTP_HOST,
+                    "port": settings.SMTP_PORT,
+                    "auth_type": "SMTP Fallback Active",
+                    "from_email": settings.SMTP_FROM_EMAIL or "Not set",
+                },
+            }
+        mode_note = (
+            "REST API verified + SMTP handshake confirmed"
+            if api_verified
+            else "SMTP handshake confirmed"
+        )
         return {
             "name": "SMTP2GO Email Gateway",
             "type": "email",
             "status": "active",
             "healthy": True,
             "latency_ms": latency,
-            "message": f"SMTP handshake confirmed (Code {code} OK)",
+            "message": f"{mode_note} (Code {code} OK)",
             "details": {
                 "host": settings.SMTP_HOST,
                 "port": settings.SMTP_PORT,
-                "auth_type": "SMTP2GO API Key & SMTP Auth",
-                "from_email": settings.SMTP_FROM_EMAIL or "noreply@ci.aether70.me",
-                "sender_name": settings.SMTP_FROM_NAME
-            }
+                "auth_type": (
+                    "SMTP2GO API Key & SMTP Auth"
+                    if (api_verified and has_smtp_creds)
+                    else ("SMTP2GO REST API" if api_verified else "SMTP Auth")
+                ),
+                "from_email": settings.SMTP_FROM_EMAIL or "Not set",
+                "sender_name": settings.SMTP_FROM_NAME,
+            },
         }
     except Exception as e:
         latency = round((time.time() - start) * 1000)
+        if api_verified:
+            return {
+                "name": "SMTP2GO Email Gateway",
+                "type": "email",
+                "status": "active",
+                "healthy": True,
+                "latency_ms": latency,
+                "message": "SMTP2GO REST API verified (HTTPS active; raw SMTP port unreachable from network)",
+                "details": {
+                    "base_url": settings.SMTP_BASE_URL,
+                    "host": settings.SMTP_HOST,
+                    "port": settings.SMTP_PORT,
+                    "auth_type": "SMTP2GO REST API",
+                    "from_email": settings.SMTP_FROM_EMAIL or "Not set",
+                    "sender_name": settings.SMTP_FROM_NAME,
+                },
+            }
         return {
             "name": "SMTP2GO Email Gateway",
             "type": "email",
@@ -271,7 +445,7 @@ async def check_smtp_health() -> dict:
                 "host": settings.SMTP_HOST,
                 "port": settings.SMTP_PORT,
                 "auth_type": "SMTP2GO",
-                "from_email": settings.SMTP_FROM_EMAIL
-            }
+                "from_email": settings.SMTP_FROM_EMAIL,
+            },
         }
 
