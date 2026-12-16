@@ -1,7 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import { usePipeline } from '../context/PipelineContext';
 import { useAuth } from '../context/AuthContext';
-import { useTheme } from '../context/ThemeContext';
 import Icon from './common/Icon';
 import BrandMark from './common/BrandMark';
 
@@ -23,30 +22,12 @@ function formatSessionDate(iso) {
 }
 
 export default function Sidebar({ currentView, setCurrentView, navGroup, setNavGroup, onNavigate }) {
-  const { historyList, loadChat, activeChatId, startNewChat, deleteChat } = usePipeline();
+  const { historyList, loadChat, activeChatId, startNewChat, requestDeleteChat } = usePipeline();
   const { user } = useAuth();
-  const { showToast } = useTheme();
-  const [armedChatId, setArmedChatId] = useState(null);
 
-  useEffect(() => {
-    if (!armedChatId) return undefined;
-    const t = setTimeout(() => setArmedChatId(null), 3000);
-    return () => clearTimeout(t);
-  }, [armedChatId]);
-
-  const handleDeleteClick = async (e, chatId) => {
+  const handleDeleteClick = (e, chat) => {
     e.stopPropagation();
-    if (armedChatId !== chatId) {
-      setArmedChatId(chatId);
-      return;
-    }
-    setArmedChatId(null);
-    const res = await deleteChat(chatId);
-    if (res.ok) {
-      showToast('Session deleted');
-    } else {
-      showToast(res.error || 'Could not delete session');
-    }
+    requestDeleteChat(chat);
   };
 
   const selectView = (view, group = navGroup) => {
@@ -226,7 +207,6 @@ export default function Sidebar({ currentView, setCurrentView, navGroup, setNavG
       <div className="sess">
         {historyList && historyList.length > 0 ? (
           historyList.map((chat) => {
-            const isArmed = armedChatId === chat.id;
             const isCurrent = activeChatId === chat.id && currentView === 'dashboard';
             return (
               <div key={chat.id} className="sess-row">
@@ -245,12 +225,12 @@ export default function Sidebar({ currentView, setCurrentView, navGroup, setNavG
                 </button>
                 <button
                   type="button"
-                  className={`sess-del ${isArmed ? 'is-armed' : ''}`}
-                  aria-label={isArmed ? `Confirm delete session ${chat.title}` : `Delete session ${chat.title}`}
-                  title={isArmed ? 'Click again to delete session' : 'Delete session'}
-                  onClick={(e) => handleDeleteClick(e, chat.id)}
+                  className="sess-del"
+                  aria-label={`Delete session ${chat.title}`}
+                  title="Delete session"
+                  onClick={(e) => handleDeleteClick(e, chat)}
                 >
-                  {isArmed ? 'Delete?' : <Icon name="trash" />}
+                  <Icon name="trash" />
                 </button>
               </div>
             );

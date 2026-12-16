@@ -564,6 +564,7 @@ def sync_chat_deleted(
     chat_id: str,
     deleted_at: datetime,
     deleted_by: str,
+    commit: bool = True,
 ):
     """Mark dim_chats and fact_chat_turns as deleted and adjust daily buckets without double counting."""
     dim_chat = db.query(DimChat).filter(DimChat.chat_id == chat_id).first()
@@ -584,7 +585,10 @@ def sync_chat_deleted(
         bucket = _get_or_create_bucket(db, t.date_sk, t.model_key, t.model_family, t.pipeline_mode)
         bucket.deleted_turns += 1
 
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
 
 
 def rebuild_warehouse(db: Session):

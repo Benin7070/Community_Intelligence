@@ -24,6 +24,11 @@ export function PipelineProvider({ children }) {
   // Historical chats for the sidebar
   const [historyList, setHistoryList] = useState([]);
 
+  // Shared session deletion confirmation modal state
+  const [pendingDeleteChat, setPendingDeleteChat] = useState(null);
+  const [deletingChat, setDeletingChat] = useState(false);
+  const [deleteError, setDeleteError] = useState(null);
+
   const timerIntervalRef = useRef(null);
   const startTimeRef = useRef(null);
   const lastActiveRequestTimeRef = useRef(Date.now());
@@ -364,9 +369,9 @@ export function PipelineProvider({ children }) {
         method: 'DELETE',
         headers: { 'Authorization': `Bearer ${token}` }
       });
-      if (!res.ok && res.status !== 404) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || `Failed to delete session (HTTP ${res.status}).`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || `Failed to delete session (HTTP ${res.status}).`);
       }
 
       setHistoryList((prev) => prev.filter((c) => c.id !== chatId));
@@ -375,12 +380,47 @@ export function PipelineProvider({ children }) {
         setChatMessages([]);
         setCurrentData(null);
       }
-      return { ok: true };
+      return { ok: true, data };
     } catch (err) {
       console.error('[Pipeline] Delete chat failed:', err);
       return { ok: false, error: err.message };
     }
   }, [activeChatId]);
+
+  const requestDeleteChat = useCallback(
+    (chatOrId) => {
+      if (!chatOrId) return;
+      const targetId = typeof chatOrId === 'string' ? chatOrId : chatOrId.id;
+      const found = historyList.find((c) => c.id === targetId);
+      const target =
+        typeof chatOrId === 'object'
+          ? { id: targetId, title: chatOrId.title || found?.title || 'Current session' }
+          : { id: targetId, title: found?.title || 'Saved session' };
+      setDeleteError(null);
+      setPendingDeleteChat(target);
+    },
+    [historyList]
+  );
+
+  const cancelDeleteChat = useCallback(() => {
+    if (deletingChat) return;
+    setDeleteError(null);
+    setPendingDeleteChat(null);
+  }, [deletingChat]);
+
+  const confirmDeleteChat = useCallback(async () => {
+    if (!pendingDeleteChat?.id || deletingChat) return { ok: false };
+    setDeletingChat(true);
+    setDeleteError(null);
+    const res = await deleteChat(pendingDeleteChat.id);
+    setDeletingChat(false);
+    if (res.ok) {
+      setPendingDeleteChat(null);
+      return res;
+    }
+    setDeleteError(res.error || 'Could not delete session.');
+    return res;
+  }, [pendingDeleteChat, deletingChat, deleteChat]);
 
   const value = {
     ...wsState,
@@ -393,11 +433,17 @@ export function PipelineProvider({ children }) {
     activeChatId,
     chatMessages,
     historyList,
+    pendingDeleteChat,
+    deletingChat,
+    deleteError,
     executePipeline,
     submitFeedback,
     lockPreference,
     startNewChat,
     deleteChat,
+    requestDeleteChat,
+    cancelDeleteChat,
+    confirmDeleteChat,
     loadChat,
     fetchChats
   };

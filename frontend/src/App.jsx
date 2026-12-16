@@ -6,6 +6,7 @@ import Sprite from './components/common/Sprite';
 import AuthOverlay from './components/AuthOverlay';
 import Sidebar from './components/Sidebar';
 import Header from './components/Header';
+import DeleteSessionModal from './components/chat/DeleteSessionModal';
 import DashboardView from './views/DashboardView';
 import ProvenanceView from './views/ProvenanceView';
 import ArchitectureView from './views/ArchitectureView';
@@ -87,6 +88,7 @@ function AppContent() {
           </main>
         )}
       </div>
+      <DeleteSessionModal />
     </div>
   );
 }

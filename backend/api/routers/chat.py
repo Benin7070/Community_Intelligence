@@ -69,30 +69,43 @@ def delete_user_chat(
         raise HTTPException(status_code=404, detail="Chat not found")
 
     now = datetime.utcnow()
-    if not chat.is_deleted:
-        chat.is_deleted = True
-        chat.deleted_at = now
-        chat.deleted_by = current_user.email
+    deleted_at = chat.deleted_at or now
+    deleted_by = chat.deleted_by or current_user.email
 
-    db.query(ModelPreference).filter(ModelPreference.chat_id == chat_id).update(
-        {
-            ModelPreference.session_deleted: True,
-            ModelPreference.session_deleted_at: chat.deleted_at or now,
-        },
-        synchronize_session=False,
-    )
-    sync_chat_deleted(
-        db,
-        chat_id=chat_id,
-        deleted_at=chat.deleted_at or now,
-        deleted_by=chat.deleted_by or current_user.email,
-    )
+    try:
+        if not chat.is_deleted:
+            chat.is_deleted = True
+            chat.deleted_at = deleted_at
+            chat.deleted_by = deleted_by
+
+        db.query(ModelPreference).filter(ModelPreference.chat_id == chat_id).update(
+            {
+                ModelPreference.session_deleted: True,
+                ModelPreference.session_deleted_at: deleted_at,
+            },
+            synchronize_session=False,
+        )
+        sync_chat_deleted(
+            db,
+            chat_id=chat_id,
+            deleted_at=deleted_at,
+            deleted_by=deleted_by,
+            commit=False,
+        )
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to delete session transactionally: {exc}",
+        )
 
     return {
         "status": "deleted",
         "chat_id": chat_id,
-        "deleted_at": (chat.deleted_at or now).isoformat(),
-        "deleted_by": chat.deleted_by or current_user.email,
+        "deleted_at": deleted_at.isoformat(),
+        "deleted_by": deleted_by,
+        "transaction": "committed",
     }
 
 
