@@ -1,8 +1,105 @@
-import React from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { usePipeline } from '../context/PipelineContext';
 import { useAuth } from '../context/AuthContext';
 import Icon from './common/Icon';
 import BrandMark from './common/BrandMark';
+import AccountSettingsModal from './auth/AccountSettingsModal';
+
+function RailUserFooter({ onNavigate }) {
+  const { user, logout } = useAuth();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const menuRef = useRef(null);
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onPointer = (e) => {
+      if (menuRef.current && !menuRef.current.contains(e.target)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointer);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointer);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
+
+  const emailPrefix = user?.email ? user.email.split('@')[0] : 'U';
+  const initials = emailPrefix.slice(0, 2).toUpperCase();
+  const roleLabel = user?.role === 'admin' ? 'Administrator' : 'Member';
+
+  return (
+    <div className="rail-foot">
+      <div className="rail-user" ref={menuRef}>
+        <button
+          type="button"
+          className="rail-user-btn"
+          aria-haspopup="true"
+          aria-expanded={menuOpen}
+          aria-label="Account menu"
+          onClick={() => setMenuOpen((v) => !v)}
+        >
+          <span className="rail-user-avatar" aria-hidden="true">
+            {initials}
+          </span>
+          <span className="rail-user-meta">
+            <span className="rail-user-email">{user?.email || 'Signed in'}</span>
+            <span className="rail-user-role">{roleLabel}</span>
+          </span>
+          <span className="rail-user-chev" aria-hidden="true">
+            <Icon name="chevron" />
+          </span>
+        </button>
+
+        {menuOpen && (
+          <div className="rail-user-menu" role="menu">
+            <div className="rail-user-menu-head">
+              <b>{user?.email}</b>
+              <span className="rail-user-role">{roleLabel}</span>
+            </div>
+            <button
+              type="button"
+              className="rail-user-menu-item"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                setShowSettings(true);
+                if (onNavigate) onNavigate();
+              }}
+            >
+              <Icon name="user" />
+              <span>Account settings</span>
+            </button>
+            <button
+              type="button"
+              className="rail-user-menu-item is-danger"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                if (onNavigate) onNavigate();
+                logout();
+              }}
+            >
+              <Icon name="logout" />
+              <span>Sign out</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      <AccountSettingsModal
+        open={showSettings}
+        user={user}
+        onClose={() => setShowSettings(false)}
+      />
+    </div>
+  );
+}
 
 function formatSessionDate(iso) {
   if (!iso) return '';
@@ -123,6 +220,8 @@ export default function Sidebar({ currentView, setCurrentView, navGroup, setNavG
             <span>Control center</span>
           </button>
         </nav>
+
+        <RailUserFooter onNavigate={onNavigate} />
       </aside>
     );
   }
@@ -188,6 +287,19 @@ export default function Sidebar({ currentView, setCurrentView, navGroup, setNavG
         </button>
       </nav>
 
+      {user?.role === 'admin' && (
+        <div className="rail-admin">
+          <button
+            type="button"
+            className="rail-link"
+            onClick={() => selectView('admin', 'admin')}
+          >
+            <Icon name="shield" />
+            <span>Admin console</span>
+          </button>
+        </div>
+      )}
+
       <div className="rail-head">
         <span>Sessions</span>
         <button
@@ -240,18 +352,7 @@ export default function Sidebar({ currentView, setCurrentView, navGroup, setNavG
         )}
       </div>
 
-      {user?.role === 'admin' && (
-        <div className="rail-foot">
-          <button
-            type="button"
-            className="rail-link"
-            onClick={() => selectView('admin', 'admin')}
-          >
-            <Icon name="shield" />
-            <span>Admin console</span>
-          </button>
-        </div>
-      )}
+      <RailUserFooter onNavigate={onNavigate} />
     </aside>
   );
 }

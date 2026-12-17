@@ -65,7 +65,9 @@ export default function AuthPasswordStep({
   return (
     <form className="auth-form" onSubmit={handleSubmit} autoComplete="on" noValidate>
       <div>
-        <h1 className="t-title">Welcome back</h1>
+        <h1 className="t-title">
+          <span className="mark-underline">Welcome back</span>
+        </h1>
         <p className="who" style={{ marginTop: '8px' }}>
           <span>
             Signing in as <b>{email}</b>

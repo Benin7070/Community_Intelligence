@@ -169,6 +169,12 @@ class TokenBreakdown(BaseModel):
     ratio_to_baseline: Optional[float] = None
 
 
+class WebCitation(BaseModel):
+    title: str = ""
+    url: str
+    domain: str = ""
+
+
 class QueryResponse(BaseModel):
     query: str
     chat_id: str = ""
@@ -179,6 +185,9 @@ class QueryResponse(BaseModel):
     ci_token_usage: int = 0
     competitor_token_usage: int = 0
     token_breakdown: Optional[TokenBreakdown] = None
+    baseline_web_search: bool = False
+    baseline_citations: List[WebCitation] = Field(default_factory=list)
+    baseline_search_queries: List[str] = Field(default_factory=list)
     routing: QueryRoutingInfo
     headline_answer: str
     detailed_synthesis: str = ""

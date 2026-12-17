@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import BrandMark from './common/BrandMark';
 import Icon from './common/Icon';
+import { GitHubRepoLink } from './common/GitHubLink';
 import AuthEmailStep from './auth/AuthEmailStep';
 import AuthPasswordStep from './auth/AuthPasswordStep';
 import AuthOtpStep from './auth/AuthOtpStep';
@@ -31,38 +32,55 @@ export default function AuthOverlay({ onLogin }) {
         </div>
 
         <div className="auth-pitch">
-          <h2 className="t-display">Two answers to every question.</h2>
+          <span className="auth-kicker">What is Community-Based Intelligence?</span>
+          <h2 className="t-display">Real developer proof over a single guess.</h2>
           <p>
-            One from a standard model, one built from what Stack Overflow, GitHub and Hacker News
-            actually say. You pick the one that holds up, and your choice is saved.
+            Community-based intelligence brings together real solutions, debates, and fixes shared by
+            practitioners across open developer communities—such as GitHub, Stack Overflow, forums,
+            and more. It matters because a single summary or popular post can be outdated or
+            one-sided; weighing accepted fixes, recency, and agreement helps uncover what actually
+            works in practice.
           </p>
         </div>
 
-        <div className="pages" aria-hidden="true">
-          <div className="pg pg-a">
-            <span className="badge">A</span>
-            <i className="ln" style={{ width: '92%' }} />
-            <i className="ln" style={{ width: '78%' }} />
-            <i className="ln hl" style={{ width: '86%' }} />
-            <i className="ln" style={{ width: '64%' }} />
-            <i className="ln" style={{ width: '90%' }} />
-            <i className="ln hl" style={{ width: '52%' }} />
-            <i className="ln" style={{ width: '70%' }} />
-          </div>
-          <div className="pg pg-b">
-            <span className="badge badge-b">B</span>
-            <i className="ln" style={{ width: '88%' }} />
-            <i className="ln hl" style={{ width: '94%' }} />
-            <i className="ln pen" style={{ width: '72%' }} />
-            <i className="ln hl" style={{ width: '80%' }} />
-            <i className="ln" style={{ width: '60%' }} />
-            <i className="ln pen" style={{ width: '84%' }} />
-            <i className="ln" style={{ width: '46%' }} />
-          </div>
+        <div className="auth-uses" aria-label="About this platform">
+          <span className="auth-kicker">About this platform</span>
+          <ul className="auth-use-list">
+            <li>
+              <span className="auth-use-num">01</span>
+              <div>
+                <b>Weighs proven evidence, not just raw likes</b>
+                <span>
+                  Checks accepted answers, freshness, contributor track records, and duplicate posts so tested solutions rise first.
+                </span>
+              </div>
+            </li>
+            <li>
+              <span className="auth-use-num">02</span>
+              <div>
+                <b>Shows conflicts &amp; warns when proof is thin</b>
+                <span>
+                  Highlights catches and differing opinions cleanly, and honestly holds back instead of guessing when data is missing.
+                </span>
+              </div>
+            </li>
+            <li>
+              <span className="auth-use-num">03</span>
+              <div>
+                <b>Side-by-side LLM comparison for pure testing</b>
+                <span>
+                  Routes complex questions through community verification alongside a standard AI answer so you can test and judge which is better.
+                </span>
+              </div>
+            </li>
+          </ul>
         </div>
       </aside>
 
       <section className="auth-main">
+        <div className="auth-main-top">
+          <GitHubRepoLink className="repo-btn" label="GitHub" iconSize={15} />
+        </div>
         <div style={{ width: '100%', maxWidth: '380px', display: 'grid', gap: '16px' }}>
           {error && (
             <div className="field-error" role="alert">

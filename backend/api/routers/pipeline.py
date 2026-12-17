@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 import time
 from typing import List, Dict, Any
@@ -84,8 +85,10 @@ async def run_query(
         pipeline_mode = settings.pipeline_mode if settings else "real"
         router_tokens = 0
         router_token_details = None
+        router_confidence = None
 
         # --- DYNAMIC ROUTING FROM TEST RIG DEPLOYMENT ---
+        # Always run Query Router BEFORE launching pipelines so non-CI queries execute Standard LLM only once.
         if pipeline_mode == "real":
             import os
             import json
@@ -101,14 +104,15 @@ async def run_query(
                             classification = await execute_classifier_node(request.query)
                             router_tokens = int(classification.get("token_usage", 0) or 0)
                             router_token_details = classification.get("token_details")
+                            router_confidence = classification.get("confidence")
                             dest = classification.get("destination")
 
                             # Follow the visual rule set in Test Rig
                             if dest != rule.get("value"):
                                 pipeline_mode = "standard"
-                                await manager.broadcast({"module": "0.0 Query Router", "status": "completed", "details": {"note": f"Routed to Standard LLM (Intent: {dest})", "confidence": classification.get("confidence"), "token_usage": router_tokens, "token_details": router_token_details}})
+                                await manager.broadcast({"module": "0.0 Query Router", "status": "completed", "details": {"note": f"Routed to Standard LLM (Intent: {dest})", "confidence": router_confidence, "token_usage": router_tokens, "token_details": router_token_details}})
                             else:
-                                await manager.broadcast({"module": "0.0 Query Router", "status": "completed", "details": {"note": f"Routed to CI Pipeline (Intent: {dest})", "confidence": classification.get("confidence"), "token_usage": router_tokens, "token_details": router_token_details}})
+                                await manager.broadcast({"module": "0.0 Query Router", "status": "completed", "details": {"note": f"Routed to CI Pipeline (Intent: {dest})", "confidence": router_confidence, "token_usage": router_tokens, "token_details": router_token_details}})
                 except Exception as e:
                     print(f"Routing rule error: {e}")
                     pass
@@ -116,44 +120,100 @@ async def run_query(
         ci_start = time.time()
         
         if pipeline_mode == "real":
-            # --- REAL COMMUNITY INTELLIGENCE PIPELINE ---
+            # --- REAL COMMUNITY INTELLIGENCE PIPELINE (PARALLEL CI + BASELINE) ---
+            from llm.provider import LLMProvider
+            from services.pricing import build_token_breakdown, make_token_stage_entry
             from testrig.acquisition_node import execute_acquisition_node
             from testrig.claim_node import execute_claim_modeling_node
             from testrig.synthesis_node import execute_synthesis_node
             from testrig.reliability_node import execute_reliability_node
             from testrig.uncertainty_node import execute_uncertainty_node
             from testrig.beautifier_node import execute_beautifier_node
-            
-            # M1: Acquisition
-            await manager.broadcast({"module": "1.0 Data Acquisition", "status": "started", "details": {"query": request.query}})
-            m1_data = await execute_acquisition_node(request.query, ["Stack Overflow", "GitHub"])
-            await manager.broadcast({"module": "1.0 Data Acquisition", "status": "completed", "details": {"note": "Fetched live data"}})
-            
-            # M2: Claim Extraction
-            await manager.broadcast({"module": "2.0 Claim Extraction", "status": "started", "details": {"task": "Extracting technical claims"}})
-            m2_data = await execute_claim_modeling_node(m1_data)
-            await manager.broadcast({"module": "2.0 Claim Extraction", "status": "completed", "details": {"claims": len(m2_data.get("claims", []))}})
-            
-            # M3: Synthesis & Clustering
-            await manager.broadcast({"module": "3.0 Synthesis & Clustering", "status": "started", "details": {"task": "Clustering semantic claims"}})
-            m3_data = await execute_synthesis_node(m2_data)
-            await manager.broadcast({"module": "3.0 Synthesis & Clustering", "status": "completed", "details": {"clusters": len(m3_data.get("clusters", []))}})
-            
-            # M4: Reliability (Math Engine)
-            await manager.broadcast({"module": "4.0 Reliability & Math Engine", "status": "started", "details": {"task": "Calculating S_cred"}})
-            m4_data = await execute_reliability_node(m3_data, m1_data)
-            await manager.broadcast({"module": "4.0 Reliability & Math Engine", "status": "completed", "details": {"confidence": m4_data.get("_meta", {}).get("top_confidence_percent", 0)}})
-            
-            # M5: Uncertainty (Abstain Guard)
-            await manager.broadcast({"module": "5.0 Uncertainty & Abstain Guard", "status": "started", "details": {"task": "Checking confidence threshold"}})
-            m5_data = await execute_uncertainty_node(m4_data)
-            await manager.broadcast({"module": "5.0 Uncertainty & Abstain Guard", "status": "completed", "details": {"action": m5_data.get("guard_action")}})
-            
-            # M6: Beautifier (Final Answer)
-            await manager.broadcast({"module": "6.0 Beautifier & Generation", "status": "started", "details": {"task": "Writing NLP response"}})
-            m6_data = await execute_beautifier_node(m5_data, m1_data, request.query)
-            await manager.broadcast({"module": "6.0 Beautifier & Generation", "status": "completed", "details": {"headline": m6_data.get("headline_answer", "")[:80] + "..."}})
-            
+
+            provider = LLMProvider()
+
+            async def _run_ci_stages():
+                ci_t0 = time.perf_counter()
+
+                # M1: Acquisition
+                await manager.broadcast({"module": "1.0 Data Acquisition", "status": "started", "details": {"query": request.query}})
+                m1_res = await execute_acquisition_node(request.query, ["Stack Overflow", "GitHub"])
+                await manager.broadcast({"module": "1.0 Data Acquisition", "status": "completed", "details": {"note": "Fetched live data"}})
+
+                # M2: Claim Extraction
+                await manager.broadcast({"module": "2.0 Claim Extraction", "status": "started", "details": {"task": "Extracting technical claims"}})
+                m2_res = await execute_claim_modeling_node(m1_res)
+                await manager.broadcast({"module": "2.0 Claim Extraction", "status": "completed", "details": {"claims": len(m2_res.get("claims", []))}})
+
+                # M3: Synthesis & Clustering
+                await manager.broadcast({"module": "3.0 Synthesis & Clustering", "status": "started", "details": {"task": "Clustering semantic claims"}})
+                m3_res = await execute_synthesis_node(m2_res)
+                await manager.broadcast({"module": "3.0 Synthesis & Clustering", "status": "completed", "details": {"clusters": len(m3_res.get("clusters", []))}})
+
+                # M4: Reliability (Math Engine)
+                await manager.broadcast({"module": "4.0 Reliability & Math Engine", "status": "started", "details": {"task": "Calculating S_cred"}})
+                m4_res = await execute_reliability_node(m3_res, m1_res)
+                await manager.broadcast({"module": "4.0 Reliability & Math Engine", "status": "completed", "details": {"confidence": m4_res.get("_meta", {}).get("top_confidence_percent", 0)}})
+
+                # M5: Uncertainty (Abstain Guard)
+                await manager.broadcast({"module": "5.0 Uncertainty & Abstain Guard", "status": "started", "details": {"task": "Checking confidence threshold"}})
+                m5_res = await execute_uncertainty_node(m4_res)
+                await manager.broadcast({"module": "5.0 Uncertainty & Abstain Guard", "status": "completed", "details": {"action": m5_res.get("guard_action")}})
+
+                # M6: Beautifier (Final Answer)
+                await manager.broadcast({"module": "6.0 Beautifier & Generation", "status": "started", "details": {"task": "Writing NLP response"}})
+                m6_res = await execute_beautifier_node(m5_res, m1_res, request.query)
+                await manager.broadcast({"module": "6.0 Beautifier & Generation", "status": "completed", "details": {"headline": m6_res.get("headline_answer", "")[:80] + "..."}})
+
+                ci_ms = round((time.perf_counter() - ci_t0) * 1000)
+                return m1_res, m2_res, m3_res, m4_res, m5_res, m6_res, ci_ms
+
+            async def _run_competitor_baseline():
+                comp_t0 = time.perf_counter()
+                details = {
+                    "provider": competitor_provider or "openai",
+                    "model_id": competitor_model,
+                    "call_count": 0,
+                    "usage_available": False,
+                    "input_tokens": 0,
+                    "cached_tokens": 0,
+                    "output_tokens": 0,
+                    "reasoning_tokens": 0,
+                    "total_tokens": 0,
+                }
+                try:
+                    today_str = datetime.utcnow().strftime("%Y-%m-%d")
+                    competitor_system = (
+                        f"You are a helpful AI conversational assistant. Today's date is {today_str}. "
+                        f"Use live web search when helpful and reference authoritative sources clearly."
+                    )
+                    competitor_prompt = f"Please provide a comprehensive technical answer to this query: {request.query}"
+                    details = await provider.generate_completion_with_details(
+                        competitor_prompt,
+                        system_prompt=competitor_system,
+                        model_preference=competitor_model,
+                        provider_preference=competitor_provider,
+                        web_search=True,
+                    )
+                    resp_text = details.get("text")
+                    tok_count = int(details.get("total_tokens") or 0)
+                    web_enabled = bool(details.get("web_search_enabled"))
+                    cits = list(details.get("citations") or [])
+                    s_queries = list(details.get("search_queries") or [])
+                except Exception as e:
+                    resp_text = f"Competitor Baseline failed: {str(e)}"
+                    tok_count = 0
+                    web_enabled = False
+                    cits = []
+                    s_queries = []
+                comp_ms = round((time.perf_counter() - comp_t0) * 1000)
+                return details, resp_text, tok_count, web_enabled, cits, s_queries, comp_ms
+
+            (
+                (m1_data, m2_data, m3_data, m4_data, m5_data, m6_data, ci_only_latency_ms),
+                (comp_details, chatgpt_response, competitor_tokens, baseline_web_search, baseline_citations, baseline_search_queries, competitor_latency_ms),
+            ) = await asyncio.gather(_run_ci_stages(), _run_competitor_baseline())
+
             headline_answer = m6_data.get("headline_answer", "")
             detailed_synthesis = m6_data.get("detailed_synthesis", "")
             confidence_explanation = m6_data.get("confidence_explanation", "")
@@ -164,38 +224,6 @@ async def run_query(
                 + int(m3_data.get("_meta", {}).get("token_usage", 0) or 0)
                 + int(m6_data.get("ci_token_usage", 0) or 0)
             )
-            
-            ci_only_latency_ms = round((time.time() - ci_start) * 1000)
-
-            # Generate Competitor Baseline
-            from llm.provider import LLMProvider
-            from services.pricing import build_token_breakdown, make_token_stage_entry
-            provider = LLMProvider()
-            comp_start = time.time()
-            comp_details = {
-                "provider": competitor_provider or "openai",
-                "model_id": competitor_model,
-                "call_count": 0,
-                "usage_available": False,
-                "input_tokens": 0,
-                "cached_tokens": 0,
-                "output_tokens": 0,
-                "reasoning_tokens": 0,
-                "total_tokens": 0,
-            }
-            try:
-                competitor_prompt = f"Please provide a comprehensive technical answer to this query: {request.query}"
-                comp_details = await provider.generate_completion_with_details(
-                    competitor_prompt,
-                    model_preference=competitor_model,
-                    provider_preference=competitor_provider,
-                )
-                chatgpt_response = comp_details.get("text")
-                competitor_tokens = int(comp_details.get("total_tokens") or 0)
-            except Exception as e:
-                chatgpt_response = f"Competitor Baseline failed: {str(e)}"
-                competitor_tokens = 0
-            competitor_latency_ms = round((time.time() - comp_start) * 1000)
 
             ci_stage_entries = []
             if router_token_details is not None:
@@ -287,8 +315,10 @@ async def run_query(
                 
         elif pipeline_mode == "mock":
             # --- MOCK COMMUNITY INTELLIGENCE PIPELINE ---
+            orch_t0 = time.perf_counter()
             pipeline_result = await orchestrator.run(request.query)
-            
+            orch_latency_ms = round((time.perf_counter() - orch_t0) * 1000)
+
             await manager.broadcast({
                 "module": "5.0 LLM Synthesis & Response",
                 "status": "started",
@@ -309,6 +339,7 @@ async def run_query(
                 chat_id=chat_id,
                 message_id=message_id
             )
+            final_response.ci_latency_ms = orch_latency_ms + int(final_response.ci_latency_ms or 0)
             headline_answer = final_response.headline_answer
             detailed_synthesis = final_response.detailed_synthesis
             confidence_explanation = final_response.confidence_explanation
@@ -323,20 +354,44 @@ async def run_query(
             })
             
         else:
-            # --- STANDARD LLM PIPELINE ---
+            # --- STANDARD LLM PIPELINE (SINGLE RUN) ---
             from llm.provider import LLMProvider
+            from schemas.pipeline import QueryRoutingInfo
             from services.pricing import build_token_breakdown, make_token_stage_entry
             provider = LLMProvider()
             await manager.broadcast({"module": "Standard LLM Generation", "status": "started", "details": {"task": "Generating generic response"}})
 
-            prompt = f"You are a helpful assistant. Please answer the following query: {request.query}"
+            std_t0 = time.perf_counter()
+            today_str = datetime.utcnow().strftime("%Y-%m-%d")
+            std_system = (
+                f"You are a helpful AI assistant. Today's date is {today_str}. "
+                f"Use live web search when helpful and cite authoritative sources clearly."
+            )
+            prompt = f"Please answer the following query: {request.query}"
             std_details = await provider.generate_completion_with_details(
                 prompt,
+                system_prompt=std_system,
                 model_preference=competitor_model,
                 provider_preference=competitor_provider,
+                web_search=True,
             )
+            std_latency_ms = round((time.perf_counter() - std_t0) * 1000)
+            competitor_latency_ms = std_latency_ms
             raw_response = std_details.get("text")
             std_tokens = int(std_details.get("total_tokens") or 0)
+            baseline_web_search = bool(std_details.get("web_search_enabled"))
+            baseline_citations = list(std_details.get("citations") or [])
+            baseline_search_queries = list(std_details.get("search_queries") or [])
+
+            real_structured = {
+                "routing": QueryRoutingInfo(
+                    intent="standard_llm",
+                    domain="General",
+                    is_ci_pipeline=False,
+                    confidence=float(router_confidence) if router_confidence is not None else 1.0,
+                    rationale="Query Router routed to Standard LLM (single generation run).",
+                )
+            }
 
             headline_answer = "Generated via Standard LLM."
             detailed_synthesis = raw_response or "No LLM provider configured."
@@ -386,8 +441,10 @@ async def run_query(
 
         if pipeline_mode == "real":
             ci_latency_ms = ci_only_latency_ms
+        elif pipeline_mode == "mock":
+            ci_latency_ms = int(final_response.ci_latency_ms or 0)
         else:
-            ci_latency_ms = round((time.time() - ci_start) * 1000)
+            ci_latency_ms = std_latency_ms
 
         if pipeline_mode == "mock":
             # final_response is already a QueryResponse from synthesis_engine
@@ -414,6 +471,9 @@ async def run_query(
                 ci_token_usage=ci_token_usage if 'ci_token_usage' in locals() else 0,
                 competitor_token_usage=competitor_tokens if 'competitor_tokens' in locals() else 0,
                 token_breakdown=real_token_breakdown if 'real_token_breakdown' in locals() else None,
+                baseline_web_search=baseline_web_search if 'baseline_web_search' in locals() else False,
+                baseline_citations=baseline_citations if 'baseline_citations' in locals() else [],
+                baseline_search_queries=baseline_search_queries if 'baseline_search_queries' in locals() else [],
                 competitor_model=competitor_model,
                 chat_id=chat_id,
                 message_id=message_id,

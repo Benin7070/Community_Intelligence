@@ -37,7 +37,9 @@ export default function AuthEmailStep({ onNext, onError }) {
   return (
     <form className="auth-form" onSubmit={handleSubmit} autoComplete="on" noValidate>
       <div>
-        <h1 className="t-title">Sign in or create an account</h1>
+        <h1 className="t-title">
+          <span className="mark-underline">Sign in</span> or create an account
+        </h1>
         <p className="t-muted" style={{ marginTop: '6px' }}>
           Enter your email. We&apos;ll find your account or set up a new one.
         </p>

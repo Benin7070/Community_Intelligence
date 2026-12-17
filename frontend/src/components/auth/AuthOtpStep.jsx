@@ -74,7 +74,9 @@ export default function AuthOtpStep({
   return (
     <form className="auth-form" onSubmit={handleSubmit} autoComplete="off" noValidate>
       <div>
-        <h1 className="t-title">Enter your code</h1>
+        <h1 className="t-title">
+          <span className="mark-underline">Enter your code</span>
+        </h1>
         <p className="who" style={{ marginTop: '8px' }}>
           <span>
             We sent 6 digits to <b>{email}</b>

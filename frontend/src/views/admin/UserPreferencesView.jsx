@@ -7,6 +7,7 @@ import Icon from '../../components/common/Icon';
 import ConflictsCalibrationPanel from '../../components/common/ConflictsCalibrationPanel';
 import ProvenanceGraphCanvas from '../../components/common/ProvenanceGraphCanvas';
 import TokenBreakdownPanel, { formatUsd } from '../../components/common/TokenBreakdownPanel';
+import { WebCitationsBlock } from '../../components/common/WebCitationsBlock';
 
 function formatTimestamp(iso) {
   if (!iso) return '—';
@@ -859,7 +860,10 @@ export default function UserPreferencesView() {
                       <header className="ans-head">
                         <span className="badge">A</span>
                         <span className="ans-name">Baseline</span>
-                        <span className="ans-model">{modelDisplayLabel(selectedItem.competitor_model)}</span>
+                        <span className="ans-model">
+                          {modelDisplayLabel(selectedItem.competitor_model)}
+                          {payloadData?.baseline_web_search ? ' · Web search' : ''}
+                        </span>
                         <div className="ans-metrics">
                           <span>
                             <Icon name="clock" />
@@ -878,6 +882,7 @@ export default function UserPreferencesView() {
                           <ReactMarkdown remarkPlugins={[remarkGfm]}>{baselineText}</ReactMarkdown>
                         </div>
                       </div>
+                      <WebCitationsBlock citations={payloadData?.baseline_citations} maxItems={8} />
                     </section>
 
                     <section className="paper">

@@ -43,7 +43,7 @@
   /* --- shape: pill = things you press, 6 = things you type in, 4 = paper --- */
   --r-pill:999px; --r-field:6px; --r-paper:4px;
 
-  --rail-w:232px;
+  --rail-w:276px;
 }
 
 [data-theme="night"]{

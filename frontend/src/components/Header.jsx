@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { AUTH_API } from '../config';
 import { useTheme } from '../context/ThemeContext';
 import Icon from './common/Icon';
-import AccountSettingsModal from './auth/AccountSettingsModal';
+import { GitHubRepoLink } from './common/GitHubLink';
 
 const VIEW_MAP = {
   dashboard: {
@@ -71,12 +71,9 @@ const PROVIDER_NAMES = {
   anthropic: 'Anthropic',
 };
 
-export default function Header({ user, onLogout, currentView, onToggleRail }) {
+export default function Header({ currentView, onToggleRail }) {
   const { theme, toggleTheme } = useTheme();
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [showSettings, setShowSettings] = useState(false);
   const [siteMeta, setSiteMeta] = useState({ mode: 'Real web search', model: 'GPT-4o mini' });
-  const menuRef = useRef(null);
 
   useEffect(() => {
     const fetchMeta = async () => {
@@ -102,27 +99,7 @@ export default function Header({ user, onLogout, currentView, onToggleRail }) {
     return () => window.removeEventListener('ci-settings-updated', fetchMeta);
   }, []);
 
-  useEffect(() => {
-    if (!menuOpen) return undefined;
-    const onPointer = (e) => {
-      if (menuRef.current && !menuRef.current.contains(e.target)) {
-        setMenuOpen(false);
-      }
-    };
-    const onKey = (e) => {
-      if (e.key === 'Escape') setMenuOpen(false);
-    };
-    document.addEventListener('mousedown', onPointer);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onPointer);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [menuOpen]);
-
   const { title, sub } = VIEW_MAP[currentView] || { title: currentView, sub: '' };
-  const emailPrefix = user?.email ? user.email.split('@')[0] : 'U';
-  const initials = emailPrefix.slice(0, 2).toUpperCase();
 
   return (
     <header className="strip">
@@ -150,6 +127,7 @@ export default function Header({ user, onLogout, currentView, onToggleRail }) {
           <dt>Baseline model</dt>
           <dd>{siteMeta.model}</dd>
         </dl>
+        <GitHubRepoLink className="repo-btn" label="GitHub" iconSize={15} />
         <button
           type="button"
           className="icon-btn is-bordered"
@@ -159,62 +137,7 @@ export default function Header({ user, onLogout, currentView, onToggleRail }) {
         >
           <Icon name={theme === 'night' ? 'sun' : 'moon'} />
         </button>
-
-        <div className="menu" ref={menuRef}>
-          <button
-            type="button"
-            className="avatar"
-            aria-haspopup="true"
-            aria-expanded={menuOpen}
-            aria-label="Account menu"
-            onClick={() => setMenuOpen((v) => !v)}
-          >
-            {initials}
-          </button>
-
-          {menuOpen && (
-            <div className="menu-panel" role="menu">
-              <div className="menu-who">
-                <b>{user?.email}</b>
-                <br />
-                <span className="t-xs t-dim">
-                  {user?.role === 'admin' ? 'Administrator' : 'Member'}
-                </span>
-              </div>
-              <button
-                type="button"
-                className="menu-item"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  setShowSettings(true);
-                }}
-              >
-                <Icon name="user" />
-                <span>Account settings</span>
-              </button>
-              <button
-                type="button"
-                className="menu-item"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onLogout();
-                }}
-              >
-                <Icon name="logout" />
-                <span>Sign out</span>
-              </button>
-            </div>
-          )}
-        </div>
       </div>
-
-      <AccountSettingsModal
-        open={showSettings}
-        user={user}
-        onClose={() => setShowSettings(false)}
-      />
     </header>
   );
 }

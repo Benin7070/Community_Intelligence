@@ -77,13 +77,12 @@ export default function AuthSignupStep({ email, onEditEmail, onLoginSuccess, onE
       noValidate
     >
       <div>
-        <span className="tag tag-mark">No account found for this email</span>
-        <h1 className="t-title" style={{ marginTop: '12px' }}>
-          Create your account
+        <h1 className="t-title">
+          <span className="mark-underline">Sign up</span>
         </h1>
         <p className="who" style={{ marginTop: '8px' }}>
           <span>
-            <b>{email}</b>
+            Creating account for <b>{email}</b>
           </span>
           <button type="button" className="link-btn" onClick={onEditEmail}>
             Change

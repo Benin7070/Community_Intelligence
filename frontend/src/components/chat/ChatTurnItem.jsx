@@ -7,6 +7,7 @@ import { useTheme } from '../../context/ThemeContext';
 import Icon from '../common/Icon';
 import EvidenceTraceModal from './EvidenceTraceModal';
 import { formatUsd } from '../common/TokenBreakdownPanel';
+import { WebCitationsBlock } from '../common/WebCitationsBlock';
 import { buildCollation, tokenize, tokenOverlap } from '../../utils/collate';
 
 function shortModelLabel(model) {
@@ -196,6 +197,10 @@ export default function ChatTurnItem({
 
   const answerAText = localData?.chatgpt_response || '';
   const answerBText = localData?.detailed_synthesis || localData?.headline_answer || '';
+  const baselineWebSearch = Boolean(localData?.baseline_web_search);
+  const baselineCitations = Array.isArray(localData?.baseline_citations)
+    ? localData.baseline_citations
+    : [];
 
   // Flatten claims joined with their real Evidence weights from consensus_clusters
   const evidenceItems = useMemo(() => {
@@ -542,7 +547,10 @@ export default function ChatTurnItem({
               <header className="ans-head">
                 <span className="badge">A</span>
                 <span className="ans-name" id={`ans-a-${id}`}>Baseline</span>
-                <span className="ans-model">{shortModelLabel(compModel)}</span>
+                <span className="ans-model">
+                  {shortModelLabel(compModel)}
+                  {baselineWebSearch ? ' · Web search' : ''}
+                </span>
                 <div className="ans-metrics">
                   <span title="Response time">
                     <Icon name="clock" />
@@ -585,8 +593,9 @@ export default function ChatTurnItem({
                   onClick={() =>
                     setExpandedAnswer({
                       title: 'Baseline answer',
-                      sub: `${shortModelLabel(compModel)} · ${formatLatencySec(compLatency)}${compTokens > 0 ? ` · ${compTokens} tokens` : ''}`,
+                      sub: `${shortModelLabel(compModel)}${baselineWebSearch ? ' · Web search' : ''} · ${formatLatencySec(compLatency)}${compTokens > 0 ? ` · ${compTokens} tokens` : ''}`,
                       markdown: answerAText || 'No response body recorded.',
+                      citations: baselineCitations,
                     })
                   }
                 >
@@ -595,8 +604,12 @@ export default function ChatTurnItem({
                 </button>
               </div>
 
+              <WebCitationsBlock citations={baselineCitations} maxItems={6} />
+
               <p className="ans-foot">
-                Generated from pre-trained model weights without developer thread verification.
+                {baselineWebSearch || baselineCitations.length > 0
+                  ? 'Generated with live web search without developer thread verification.'
+                  : 'Generated from pre-trained model weights without developer thread verification.'}
               </p>
             </section>
 
@@ -977,6 +990,10 @@ export default function ChatTurnItem({
               {expandedAnswer?.markdown || ''}
             </ReactMarkdown>
           </div>
+          <WebCitationsBlock
+            citations={expandedAnswer?.citations}
+            style={{ margin: '18px -24px -18px' }}
+          />
         </div>
       </dialog>
       <EvidenceTraceModal

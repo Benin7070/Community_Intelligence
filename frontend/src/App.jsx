@@ -24,7 +24,7 @@ const ADMIN_VIEWS = new Set([
 ]);
 
 function AppContent() {
-  const { user, loading, login, logout } = useAuth();
+  const { user, loading, login } = useAuth();
   const [currentView, setCurrentView] = useState('dashboard');
   const [navGroup, setNavGroup] = useState('main');
   const [railOpen, setRailOpen] = useState(false);
@@ -69,8 +69,6 @@ function AppContent() {
       />
       <div className="main">
         <Header
-          user={user}
-          onLogout={logout}
           currentView={currentView}
           onToggleRail={() => setRailOpen((v) => !v)}
         />

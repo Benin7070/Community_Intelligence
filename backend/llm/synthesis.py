@@ -1,3 +1,6 @@
+import asyncio
+from datetime import datetime
+import time
 from typing import List, Dict, Any
 from models.schemas import (
     ConsensusCluster, 
@@ -23,6 +26,7 @@ class SynthesisEngine:
             system_prompt=system_prompt,
             model_preference=model_id,
             provider_preference=provider,
+            web_search=is_baseline,
         )
         if details.get("text"):
             return details["text"], details
@@ -103,9 +107,22 @@ class SynthesisEngine:
         )
         
         system_prompt = "You are an expert software intelligence synthesizer. Answer strictly based on the provided community evidence. Cite specific platforms and evidence."
-        
-        # Use the selected model for the CI synthesis as well!
-        llm_response, ci_details = await self._generate_with_selected_model(prompt, system_prompt, competitor_model, is_baseline=False)
+        today_str = datetime.utcnow().strftime("%Y-%m-%d")
+        chatgpt_prompt = f"Please provide a comprehensive answer to this technical software question: {query}"
+        chatgpt_system = (
+            f"You are {competitor_model}, a leading conversational AI assistant. Today's date is {today_str}. "
+            f"Use live web search when helpful and answer the technical programming query directly with authoritative guidance."
+        )
+
+        async def _timed_generate(p: str, sp: str, is_base: bool):
+            t0 = time.perf_counter()
+            text, details = await self._generate_with_selected_model(p, sp, competitor_model, is_baseline=is_base)
+            return text, details, round((time.perf_counter() - t0) * 1000)
+
+        (llm_response, ci_details, ci_synth_latency_ms), (chatgpt_baseline, base_details, competitor_latency_ms) = await asyncio.gather(
+            _timed_generate(prompt, system_prompt, False),
+            _timed_generate(chatgpt_prompt, chatgpt_system, True),
+        )
         
         # If LLM returned text, use it; otherwise, generate high-fidelity extractive synthesis from real items
         if llm_response:
@@ -142,19 +159,6 @@ class SynthesisEngine:
             f"and aleatoric variance is {al} ({len(caveat_evidence)} conflicting/qualifying observations)."
         )
 
-        # Generate standard competitor baseline response for comparative preference evaluation
-        import time
-        comp_start = time.time()
-        chatgpt_prompt = f"Please provide a comprehensive answer to this technical software question: {query}"
-        chatgpt_system = (
-            f"You are {competitor_model}, a leading conversational AI assistant. Answer the technical programming query "
-            f"directly with general programming principles and standard documentation advice."
-        )
-        
-        chatgpt_baseline, base_details = await self._generate_with_selected_model(chatgpt_prompt, chatgpt_system, competitor_model, is_baseline=True)
-
-        competitor_latency_ms = round((time.time() - comp_start) * 1000)
-
         if not chatgpt_baseline:
             chatgpt_baseline = (
                 f"When addressing **{query}**, standard development guidelines recommend:\n\n"
@@ -189,10 +193,13 @@ class SynthesisEngine:
             message_id=message_id,
             competitor_model=competitor_model,
             competitor_latency_ms=competitor_latency_ms,
-            ci_latency_ms=0, # Populated by caller
+            ci_latency_ms=ci_synth_latency_ms,
             ci_token_usage=token_breakdown["ci_totals"]["total_tokens"],
             competitor_token_usage=token_breakdown["baseline"]["total_tokens"],
             token_breakdown=token_breakdown,
+            baseline_web_search=bool(base_details.get("web_search_enabled")),
+            baseline_citations=list(base_details.get("citations") or []),
+            baseline_search_queries=list(base_details.get("search_queries") or []),
             routing=routing,
             headline_answer=headline,
             detailed_synthesis=detailed_synthesis,
