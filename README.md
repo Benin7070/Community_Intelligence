@@ -1,142 +1,95 @@
-# Community Intelligence Platform (6-Layer Architecture)
+# Community Intelligence Platform
 
-A collective intelligence and truth-discovery platform designed to resolve complex developer software challenges by ingesting heterogeneous community evidence (Stack Overflow, GitHub, Reddit, Forums), synthesizing multi-source consensus, calibrating Bayesian uncertainty, and evaluating LLM outputs against competitor baselines (OpenAI, Claude, Gemini) with Layer 6 human feedback locking.
-
----
-
-## 🏛️ System Architecture Overview
-
-The platform implements the 6-Layer Community Intelligence specification:
-1. **Layer 1: Heterogeneous Community Data Acquisition**: Real-time multi-platform post ingestion.
-2. **Layer 2: Claim & Context Modeling**: Decomposition into contextual assertions with version/environment tagging.
-3. **Layer 3: Evidence Assessment**: Graph-based relationship extraction (`supports`, `contradicts`, `qualifies`).
-4. **Layer 4: Provenance & Independence Graph**: MinHash/SimHash deduplication and multi-signal credibility weighting ($S_{\text{cred}}(a, u)$).
-5. **Layer 5: Collective Support & Evidence-Grounded LLM Synthesis**: Truth-discovery clustering with Bayesian uncertainty calibration ($U_{\text{epistemic}}$, $U_{\text{aleatoric}}$) and competitor baseline generation.
-6. **Layer 6: Continuous Feedback & Model Preference Arena**: Side-by-side comparative chat interface allowing users to evaluate and lock model preferences, fully persisted in Supabase PostgreSQL with follow-up session tracing (`chat_id` and `message_id`).
+**An evidence-grounded collective intelligence framework for resolving complex software engineering questions through multi-platform community consensus, contributor credibility modeling, and calibrated uncertainty.**
 
 ---
 
-## 🚀 Quick Start (Local Development)
+## Research & Design Documents (`safe_docs`)
 
-### Prerequisites
-* **Python 3.10+** (recommended 3.11)
-* **Node.js 18+** & npm
-* **PostgreSQL / Supabase** account
+Full academic documentation, system architecture diagrams, and module definitions are archived in [`safe_docs/`](./safe_docs/):
 
-### 1. Backend Setup
-```bash
-cd backend
-python -m venv .venv
-# On Windows:
-.venv\Scripts\activate
-# On Linux/macOS:
-# source .venv/bin/activate
-
-pip install -r requirements.txt
-cp .env.example .env
-# Edit .env with your Supabase DB URL and API keys
-
-uvicorn main:app --host 0.0.0.0 --port 8000 --reload
-```
-
-### 2. Frontend Setup
-```bash
-cd frontend
-npm install
-npm run dev
-```
-Open [http://localhost:5173](http://localhost:5173) in your browser.
+| Artifact | Purpose | Link |
+| --- | --- | --- |
+| **Latest Research Paper (IEEE)** | Formal methodology, multi-signal scoring formulation, consensus clustering equations, and empirical evaluation (`Q1`–`Q20`). | [IEEE_Conference_Template.pdf](./safe_docs/IEEE_Conference_Template.pdf) |
+| **System Architecture Diagram** | End-to-end 6-layer data, routing, evidence, provenance, and synthesis flow. | [fyp_architecture_updated.png](./safe_docs/fyp_architecture_updated.png) |
+| **Core Component Definitions** | Module-level breakdown of Layer 3 processing units (`3.1`–`3.7`) and algorithmic techniques. | [components_definition.png](./safe_docs/components_definition.png) |
+| **Editable Architecture Source** | Diagrams.net (`draw.io`) XML specification for the system architecture diagram. | [only_for_tech.xml](./safe_docs/only_for_tech.xml) |
 
 ---
 
-## ☁️ Deployment on Render
+## What Is Community Intelligence?
 
-This repository includes a [`render.yaml`](./render.yaml) Blueprint file for one-click Infrastructure-as-Code deployment.
+Modern software development relies heavily on Community Question Answering (CQA) ecosystems—such as Stack Overflow, GitHub Issues, Hacker News, and technical forums—where practitioners share fixes, runtime caveats, and architectural trade-offs. Yet extracting trustworthy guidance from raw discussions remains difficult for two fundamental reasons:
 
-### Option A: Deploy via Render Blueprint (Recommended)
-1. Fork or push this repository to GitHub.
-2. Log into [Render Dashboard](https://dashboard.render.com/).
-3. Click **New +** > **Blueprint**.
-4. Connect this GitHub repository.
-5. Render will automatically detect [`render.yaml`](./render.yaml) and provision:
-   * **`community-intelligence-backend`** (FastAPI Web Service)
-   * **`community-intelligence-frontend`** (Vite Static Site with SPA rewrites)
-6. Fill in your environment variables in the Render dashboard:
-   * `SUPABASE_DB_URL`: Your Supabase connection pooler string
-   * `OPENAI_API_KEY`: Your OpenAI API key
-   * `ANTHROPIC_API_KEY`: Your Anthropic Claude API key
-   * `GEMINI_API_KEY`: Your Google Gemini API key
-   * `SMTP2GO_API_KEY`: Your SMTP2GO API key
-   * `SENDER_EMAIL`: Your verified sender address
+1. **Popularity Bias in Community Forums:** Vote tallies and simple heuristics frequently surface older, aesthetically written, or crowd-amplified answers while burying newer, accurate fixes authored by domain experts.
+2. **Hallucination & False Certainty in Standalone LLMs:** Zero-shot and generic Large Language Models produce fluent code immediately, but can invent non-existent APIs, rely on outdated package versions, or express high confidence even when real-world practitioners disagree.
 
-### Option B: Manual Service Creation on Render
-
-#### Backend Web Service:
-* **Runtime**: Python 3.11
-* **Root Directory**: `backend`
-* **Build Command**: `pip install -r requirements.txt`
-* **Start Command**: `uvicorn main:app --host 0.0.0.0 --port $PORT`
-* **Health Check Path**: `/`
-
-#### Frontend Static Site:
-* **Runtime**: Static
-* **Root Directory**: `frontend`
-* **Build Command**: `npm install && npm run build`
-* **Publish Directory**: `dist`
-* **Rewrite Rule**: `/*` -> `/index.html`
-* **Environment Variable**: `VITE_API_URL` = `https://<your-backend-name>.onrender.com`
+**Community Intelligence (CI)** bridges this gap by treating developer communities as a **weighted, verifiable evidence network** rather than raw text. Instead of relying on either raw upvote counts or ungrounded LLM memory, CI decomposes technical threads into structured claims, verifies whether retrieved posts are genuinely independent, scores contributor credibility across multiple reputation signals, measures semantic consensus across distinct authors, and withholds certainty when empirical proof is thin or contradictory.
 
 ---
 
-## 🤖 CI/CD with GitHub Actions
+## What We Do
 
-The repository includes [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml) which:
-1. **Validates Backend**: Installs dependencies and runs syntax compilation on Python 3.11.
-2. **Validates Frontend**: Installs dependencies and builds production bundles using Vite.
-3. **Triggers Render Deployment**: If deploy hooks are configured under GitHub repository secrets:
-   * `RENDER_BACKEND_DEPLOY_HOOK`
-   * `RENDER_FRONTEND_DEPLOY_HOOK`
+The **Community Intelligence Platform** implements and evaluates this research framework end to end:
 
-To obtain Deploy Hooks in Render:
-1. Open your Service in the Render Dashboard.
-2. Go to **Settings** > **Deploy Hook**.
-3. Copy the URL and add it to your GitHub Repo: **Settings** > **Secrets and variables** > **Actions**.
+- **Selective Query Routing:** Inspects query intent and domain before deciding whether community verification is required—routing general prompts directly to standard synthesis while escalating troubleshooting, version-sensitive, and architectural trade-off queries through the Community Intelligence pipeline.
+- **Multi-Signal Contributor Credibility:** Replaces raw upvote sorting with log-normalized contributor scoring combining vote counts, platform reputation, accepted-answer status, badge tiers, contribution history, and temporal recency decay.
+- **Provenance & Syndication Filtering:** Builds a Claim–Source Provenance Graph and applies n-gram shingle overlap detection so duplicated or syndicated posts do not artificially inflate consensus.
+- **Conflict Awareness & Safe Abstention:** Tracks whether retrieved evidence *supports*, *qualifies*, or *contradicts* candidate solutions, exposing version caveats explicitly and gating outputs when epistemic or aleatoric uncertainty crosses safety thresholds.
+- **Controlled Side-by-Side Benchmarking:** Presents the evidence-grounded Community Intelligence answer alongside a standard baseline LLM response (OpenAI, Anthropic, or Google Gemini) under identical prompts, complete with inline citations, provenance lineage, confidence decomposition, token/cost telemetry, and locked human preference evaluation.
 
 ---
 
-## 📁 Repository Structure
+## System Architecture
 
-```text
-├── backend/
-│   ├── api/
-│   │   ├── routers/       # Auth, Pipeline, Feedback, WebSocket routers
-│   │   └── deps.py        # JWT authentication & RBAC dependencies
-│   ├── llm/               # Evidence-grounded synthesis & competitor baseline engine
-│   ├── models/            # SQLAlchemy database models (User, ModelPreference)
-│   ├── pipeline/          # Modules 3.1 - 3.7 of 6-layer architecture
-│   ├── config.py          # Pydantic environment settings
-│   ├── database.py        # Supabase PostgreSQL engine & sessionmaker
-│   ├── main.py            # FastAPI entry point & CORS configuration
-│   └── requirements.txt   # Python production dependencies
-├── frontend/
-│   ├── src/
-│   │   ├── components/    # Reusable UI, chat, & auth components
-│   │   ├── context/       # AuthContext & PipelineContext
-│   │   ├── views/         # Dashboard, Provenance, Admin, Preferences views
-│   │   ├── config.js      # Dynamic API & WebSocket configuration
-│   │   └── main.jsx       # React application root
-│   └── package.json       # Frontend scripts and dependencies
-├── .github/
-│   └── workflows/
-│       └── deploy.yml     # Automated CI/CD pipeline
-├── render.yaml            # Render Infrastructure as Code Blueprint
-├── .gitignore             # Git exclusion rules
-└── .env.example           # Environment variables template
-```
+The platform follows a **6-layer architecture** separating query routing, multi-platform evidence inference, knowledge lineage, evidence-conditioned synthesis, and human evaluation:
+
+![Community Intelligence 6-Layer System Architecture](./safe_docs/fyp_architecture_updated.png)
+
+### Layer-by-Layer Design
+
+#### Layer 1 — User Interface Layer
+Interactive comparative workspace displaying dual side-by-side responses (Baseline Model vs. Community Intelligence), real-time module progress, confidence rulers, inline source citations, provenance graphs, conflict diagnostics, and session preference controls.
+
+#### Layer 2 — Query Understanding & Selective Routing
+Resolves conversational context and classifies incoming technical questions by intent, domain, and entities. Requests that do not require community consensus bypass heavy retrieval, while complex empirical or debatable engineering problems activate Layer 3.
+
+#### Layer 3 — Community Intelligence Core
+A modular verification pipeline ([component definitions](./safe_docs/components_definition.png)) that converts raw threads into calibrated, structured evidence:
+
+| Module | Function | Core Mechanism |
+| --- | --- | --- |
+| **3.1 Community Data Acquisition** | Concurrent retrieval across supported developer ecosystems | Asynchronous queries against Stack Overflow, GitHub Issues, and Hacker News |
+| **3.2 Claim & Context Modeling** | Structured decomposition of thread content | Extracts technical assertions tagged with platform, version, and runtime metadata |
+| **3.3 Evidence Assessment** | Directional stance classification | Links candidate evidence to claims as `supports`, `contradicts`, or `qualifies` |
+| **3.4 Provenance & Independence** | Copy and syndication detection | 3-gram shingle Jaccard cross-similarity scoring: $I(e) = \max(0.25,\, 1 - \max_j \text{Sim}(e, e_j))$ |
+| **3.5 Reliability & Community Signals** | Author & post authority weighting | Log-normalized scoring over votes, reputation, badges, accepted flag, and exponential age decay |
+| **3.6 Collective Support & Conflict Inference** | Cross-source consensus & disagreement detection | Signed aggregation across stance weights (`+1.0` supports, `+0.5` qualifies, `-0.8` contradicts) scaled by credibility and independence |
+| **3.7 Uncertainty & Abstention** | Hallucination prevention & confidence gating | Decomposes epistemic uncertainty (evidence sparsity) and aleatoric uncertainty (contradiction share) into sigmoid-calibrated confidence with an abstention safety gate (`< 0.35`) |
+
+#### Layer 4 — Data & Knowledge Layer
+Maintains the intermediate raw thread store, extracted claim/metadata records, and the **Claim–Source Provenance Graph** linking queries, source discussions, authors, and directional evidence relationships for full auditability.
+
+#### Layer 5 — LLM Synthesis & Response Engine
+Constrains the generative model to operate strictly as an **evidence-backed synthesizer**. Conditioned on ranked consensus clusters, contributor credibility tiers, detected contradictions, and abstention status, it structures recommended solutions, environment caveats, decision guidance, and inline citations—paired cleanly against a baseline LLM answer for evaluation.
+
+#### Layer 6 — Human Feedback & Preference Loop
+Records human evaluator verdicts (locked side-by-side preference selections and session traces) to measure empirical improvement of community-grounded answers against standalone model baselines over time.
 
 ---
 
-## 🔒 Security Best Practices
-* Sensitive keys and credentials are never checked into Git.
-* Passwords are encrypted with PBKDF2-HMAC-SHA256 (100,000 rounds).
-* JWT authentication with HMAC-SHA256 and role-based access control (RBAC).
+## Latest Research Paper Summary
+
+> **Title:** *AI Driven Collective Community Intelligence Framework for Multi-Platform Knowledge Synthesis*  
+> **Authors:** M. Ayyadurai, Avishikar Kannan, Aniruth S V, Benin A F (Department of Artificial Intelligence and Machine Learning, Rajalakshmi Engineering College, Chennai, India)  
+> **Document:** [`safe_docs/IEEE_Conference_Template.pdf`](./safe_docs/IEEE_Conference_Template.pdf)
+
+Key contributions formalized in the paper:
+
+- **Six-Signal Log-Normalized Credibility Model:**
+
+$$S_{\text{cred}}(a, u) = 0.35\,\text{Norm}(\log(1 + \text{Votes})) + 0.25\,\text{Norm}(\log(1 + \text{Reputation})) + 0.15\,\text{AcceptedFlag} + 0.10\,\text{Norm}(\log(1 + \text{GoldBadges})) + 0.10\,\text{Norm}(\log(1 + \text{TotalAnswers})) + 0.05\,\text{Norm}(\log(1 + \text{SilverBadges}))$$
+
+- **Credibility Tier Calibration:** Categorizes retrieved answers into **Expert** ($\ge 0.65$), **Trusted** ($0.45 \le S_{\text{cred}} < 0.65$), **Regular** ($0.25 \le S_{\text{cred}} < 0.45$), and **Novice** ($< 0.25$) tiers—achieving a mean top-tier score of $0.568 \pm 0.113$ across 20 evaluated technical queries ($30\%$ Expert, $60\%$ Trusted, $10\%$ Regular, $0\%$ Novice).
+- **Semantic Consensus Clustering:** Maps candidate thread texts into dense vector embeddings, groups claims exceeding cosine similarity $\theta = 0.80$ across at least two distinct contributors ($|\{u \mid (a, u) \in C_k\}| \ge 2$), and ranks consensus clusters by average contributor credibility weighted by cluster size $W(C_k)$.
+- **Structured Verification Output:** Evaluates primary consensus support (reaching $88.00\%$ primary consensus support in the benchmark PyTorch multiprocessing case study, cluster weight $22.00$ vs. $5.02$ alternative) with decision flowcharts, solution comparison matrices, and anti-pattern warnings.
