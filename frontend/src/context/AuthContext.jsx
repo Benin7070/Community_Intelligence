@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import { AUTH_API } from '../config';
 
 const AuthContext = createContext(null);
 
@@ -8,7 +9,6 @@ export const AuthProvider = ({ children }) => {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    // Check local storage on initial load
     const storedToken = localStorage.getItem('auth_token');
     const storedUser = localStorage.getItem('auth_user');
 
@@ -16,9 +16,30 @@ export const AuthProvider = ({ children }) => {
       setToken(storedToken);
       try {
         setUser(JSON.parse(storedUser));
-      } catch (e) {
+      } catch {
         console.error('Failed to parse user from local storage');
       }
+
+      fetch(`${AUTH_API}/me`, {
+        headers: { Authorization: `Bearer ${storedToken}` },
+      })
+        .then(async (res) => {
+          if (res.status === 401 || res.status === 403) {
+            localStorage.removeItem('auth_token');
+            localStorage.removeItem('auth_user');
+            setToken(null);
+            setUser(null);
+            return;
+          }
+          if (res.ok) {
+            const freshUser = await res.json();
+            localStorage.setItem('auth_user', JSON.stringify(freshUser));
+            setUser(freshUser);
+          }
+        })
+        .catch(() => {
+          // Ignore transient network errors on initial check
+        });
     }
     setLoading(false);
   }, []);

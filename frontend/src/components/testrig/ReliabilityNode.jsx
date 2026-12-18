@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Handle, Position } from '@xyflow/react';
 import { API_BASE } from '../../config';
+import { getAuthHeaders } from '../../utils/authHeaders';
 import Icon from '../common/Icon';
 
 export default function ReliabilityNode({ data, isConnectable }) {
@@ -20,18 +21,23 @@ export default function ReliabilityNode({ data, isConnectable }) {
     try {
       const response = await fetch(`${API_BASE}/testrig/reliability`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           clusters_data: data.m3Data,
           acquired_data: data.m1Data,
         }),
       });
 
+      if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to calculate reliability.');
+      }
+
       const finalOutput = await response.json();
       setOutputJson(finalOutput);
       data.onExecute?.(finalOutput);
-    } catch {
-      setErrorMsg('Failed to calculate reliability.');
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to calculate reliability.');
     } finally {
       setIsLoading(false);
     }

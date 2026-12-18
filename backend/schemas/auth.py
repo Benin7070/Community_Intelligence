@@ -25,7 +25,6 @@ class RegisterRequest(BaseModel):
 
 class OTPRequest(BaseModel):
     email: EmailStr
-    role: RoleEnum = RoleEnum.normal
 
 class OTPVerify(BaseModel):
     email: EmailStr

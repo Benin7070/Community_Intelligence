@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Handle, Position } from '@xyflow/react';
 import { API_BASE } from '../../config';
+import { getAuthHeaders } from '../../utils/authHeaders';
 import Icon from '../common/Icon';
 
 export default function SynthesisNode({ data, isConnectable }) {
@@ -20,15 +21,20 @@ export default function SynthesisNode({ data, isConnectable }) {
     try {
       const response = await fetch(`${API_BASE}/testrig/synthesize`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ claims_data: data.inputData }),
       });
+
+      if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to cluster claims.');
+      }
 
       const finalOutput = await response.json();
       setOutputJson(finalOutput);
       data.onExecute?.(finalOutput);
-    } catch {
-      setErrorMsg('Failed to cluster claims.');
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to cluster claims.');
     } finally {
       setIsLoading(false);
     }

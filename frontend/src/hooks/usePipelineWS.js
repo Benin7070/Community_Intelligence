@@ -11,7 +11,7 @@ const INITIAL_STAGES = [
   { id: 'm7', code: '3.7', name: '3.7 Uncertainty & Abstention', desc: 'Bayesian sigmoidal calibration & abstention safety guard', status: 'standby', details: null }
 ];
 
-export function usePipelineWS(wsUrl = WS_PIPELINE_URL) {
+export function usePipelineWS(wsUrl = WS_PIPELINE_URL, token = null) {
   const [connectionStatus, setConnectionStatus] = useState('connecting'); // connecting, connected, reconnecting, disconnected
   const [stages, setStages] = useState(INITIAL_STAGES);
   const [routerState, setRouterState] = useState({
@@ -89,10 +89,16 @@ export function usePipelineWS(wsUrl = WS_PIPELINE_URL) {
   }, []);
 
   const connect = useCallback(() => {
-    if (!isMountedRef.current) return;
+    const activeToken = token || localStorage.getItem('auth_token');
+    if (!isMountedRef.current || !activeToken) {
+      setConnectionStatus('disconnected');
+      return;
+    }
 
     try {
-      wsRef.current = new WebSocket(wsUrl);
+      const separator = wsUrl.includes('?') ? '&' : '?';
+      const authWsUrl = `${wsUrl}${separator}token=${encodeURIComponent(activeToken)}`;
+      wsRef.current = new WebSocket(authWsUrl);
 
       wsRef.current.onopen = () => {
         if (!isMountedRef.current) return;
@@ -101,8 +107,12 @@ export function usePipelineWS(wsUrl = WS_PIPELINE_URL) {
 
       wsRef.current.onmessage = handleMessage;
 
-      wsRef.current.onclose = () => {
+      wsRef.current.onclose = (event) => {
         if (!isMountedRef.current) return;
+        if (event.code === 1008) {
+          setConnectionStatus('disconnected');
+          return;
+        }
         setConnectionStatus('reconnecting');
         reconnectTimeoutRef.current = setTimeout(() => {
           connect();
@@ -116,7 +126,7 @@ export function usePipelineWS(wsUrl = WS_PIPELINE_URL) {
       console.error('[WS] Failed to create socket connection', e);
       setConnectionStatus('disconnected');
     }
-  }, [wsUrl, handleMessage]);
+  }, [wsUrl, token, handleMessage]);
 
   useEffect(() => {
     isMountedRef.current = true;

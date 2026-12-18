@@ -1,8 +1,9 @@
 import asyncio
+from contextvars import ContextVar
 import uuid
 import time
-from typing import List, Dict, Any
-from fastapi import APIRouter, HTTPException, Depends
+from typing import List, Dict, Any, Optional
+from fastapi import APIRouter, HTTPException, Depends, status
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -33,11 +34,17 @@ import json
 router = APIRouter()
 orchestrator = PipelineOrchestrator()
 synthesis_engine = SynthesisEngine()
+_ws_user_email: ContextVar[Optional[str]] = ContextVar("ws_user_email", default=None)
+
+
+async def _emit_ws(event_data: dict, user_email: Optional[str] = None):
+    target_email = user_email or _ws_user_email.get()
+    if target_email:
+        await manager.send_to_user(target_email, event_data)
 
 
 async def process_pipeline_event(event_data: dict):
-    # Broadcast event to all connected WebSocket clients
-    await manager.broadcast(event_data)
+    await _emit_ws(event_data)
 
 # Hook the orchestrator to the websocket manager
 orchestrator.set_event_callback(process_pipeline_event)
@@ -48,6 +55,7 @@ async def run_query(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    ws_ctx = _ws_user_email.set(current_user.email)
     try:
         settings = db.query(SiteSettings).first()
         if settings and settings.maintenance_mode:
@@ -65,13 +73,36 @@ async def run_query(
             or "gpt-4o-mini"
         )
 
-        # 0. Ensure Chat exists and save User Message
+        # 0. Ensure Chat belongs to caller (if existing) and save User Message
         chat = db.query(Chat).filter(Chat.id == chat_id).first()
-        if chat and chat.is_deleted:
-            raise HTTPException(status_code=400, detail="This chat session was deleted by the user.")
-        if not chat:
+        if chat:
+            if (chat.user_email or "").lower() != current_user.email.lower():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You do not have permission to write to this chat session.",
+                )
+            if chat.is_deleted:
+                raise HTTPException(status_code=400, detail="This chat session was deleted by the user.")
+        else:
             chat = Chat(id=chat_id, user_email=current_user.email, title=request.query[:50] + "...")
             db.add(chat)
+
+        existing_msg = (
+            db.query(ChatMessage)
+            .filter(ChatMessage.id.in_([f"{message_id}_u", f"{message_id}_a"]))
+            .first()
+        )
+        if existing_msg:
+            msg_chat = db.query(Chat).filter(Chat.id == existing_msg.chat_id).first()
+            if msg_chat and (msg_chat.user_email or "").lower() != current_user.email.lower():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You do not have permission to use this message identifier.",
+                )
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Message ID already exists.",
+            )
         
         user_msg = ChatMessage(
             id=message_id + "_u", 
@@ -100,7 +131,7 @@ async def run_query(
                         rule = rules_data.get("routingRule")
                         if rule and rule.get("key") == "destination":
                             from testrig.classifier_node import execute_classifier_node
-                            await manager.broadcast({"module": "0.0 Query Router", "status": "started", "details": {"task": "Classifying query intent"}})
+                            await _emit_ws({"module": "0.0 Query Router", "status": "started", "details": {"task": "Classifying query intent"}}, current_user.email)
                             classification = await execute_classifier_node(request.query)
                             router_tokens = int(classification.get("token_usage", 0) or 0)
                             router_token_details = classification.get("token_details")
@@ -110,9 +141,9 @@ async def run_query(
                             # Follow the visual rule set in Test Rig
                             if dest != rule.get("value"):
                                 pipeline_mode = "standard"
-                                await manager.broadcast({"module": "0.0 Query Router", "status": "completed", "details": {"note": f"Routed to Standard LLM (Intent: {dest})", "confidence": router_confidence, "token_usage": router_tokens, "token_details": router_token_details}})
+                                await _emit_ws({"module": "0.0 Query Router", "status": "completed", "details": {"note": f"Routed to Standard LLM (Intent: {dest})", "confidence": router_confidence, "token_usage": router_tokens, "token_details": router_token_details}}, current_user.email)
                             else:
-                                await manager.broadcast({"module": "0.0 Query Router", "status": "completed", "details": {"note": f"Routed to CI Pipeline (Intent: {dest})", "confidence": router_confidence, "token_usage": router_tokens, "token_details": router_token_details}})
+                                await _emit_ws({"module": "0.0 Query Router", "status": "completed", "details": {"note": f"Routed to CI Pipeline (Intent: {dest})", "confidence": router_confidence, "token_usage": router_tokens, "token_details": router_token_details}}, current_user.email)
                 except Exception as e:
                     print(f"Routing rule error: {e}")
                     pass
@@ -136,34 +167,34 @@ async def run_query(
                 ci_t0 = time.perf_counter()
 
                 # M1: Acquisition
-                await manager.broadcast({"module": "1.0 Data Acquisition", "status": "started", "details": {"query": request.query}})
+                await _emit_ws({"module": "1.0 Data Acquisition", "status": "started", "details": {"query": request.query}}, current_user.email)
                 m1_res = await execute_acquisition_node(request.query, ["Stack Overflow", "GitHub"])
-                await manager.broadcast({"module": "1.0 Data Acquisition", "status": "completed", "details": {"note": "Fetched live data"}})
+                await _emit_ws({"module": "1.0 Data Acquisition", "status": "completed", "details": {"note": "Fetched live data"}}, current_user.email)
 
                 # M2: Claim Extraction
-                await manager.broadcast({"module": "2.0 Claim Extraction", "status": "started", "details": {"task": "Extracting technical claims"}})
+                await _emit_ws({"module": "2.0 Claim Extraction", "status": "started", "details": {"task": "Extracting technical claims"}}, current_user.email)
                 m2_res = await execute_claim_modeling_node(m1_res)
-                await manager.broadcast({"module": "2.0 Claim Extraction", "status": "completed", "details": {"claims": len(m2_res.get("claims", []))}})
+                await _emit_ws({"module": "2.0 Claim Extraction", "status": "completed", "details": {"claims": len(m2_res.get("claims", []))}}, current_user.email)
 
                 # M3: Synthesis & Clustering
-                await manager.broadcast({"module": "3.0 Synthesis & Clustering", "status": "started", "details": {"task": "Clustering semantic claims"}})
+                await _emit_ws({"module": "3.0 Synthesis & Clustering", "status": "started", "details": {"task": "Clustering semantic claims"}}, current_user.email)
                 m3_res = await execute_synthesis_node(m2_res)
-                await manager.broadcast({"module": "3.0 Synthesis & Clustering", "status": "completed", "details": {"clusters": len(m3_res.get("clusters", []))}})
+                await _emit_ws({"module": "3.0 Synthesis & Clustering", "status": "completed", "details": {"clusters": len(m3_res.get("clusters", []))}}, current_user.email)
 
                 # M4: Reliability (Math Engine)
-                await manager.broadcast({"module": "4.0 Reliability & Math Engine", "status": "started", "details": {"task": "Calculating S_cred"}})
+                await _emit_ws({"module": "4.0 Reliability & Math Engine", "status": "started", "details": {"task": "Calculating S_cred"}}, current_user.email)
                 m4_res = await execute_reliability_node(m3_res, m1_res)
-                await manager.broadcast({"module": "4.0 Reliability & Math Engine", "status": "completed", "details": {"confidence": m4_res.get("_meta", {}).get("top_confidence_percent", 0)}})
+                await _emit_ws({"module": "4.0 Reliability & Math Engine", "status": "completed", "details": {"confidence": m4_res.get("_meta", {}).get("top_confidence_percent", 0)}}, current_user.email)
 
                 # M5: Uncertainty (Abstain Guard)
-                await manager.broadcast({"module": "5.0 Uncertainty & Abstain Guard", "status": "started", "details": {"task": "Checking confidence threshold"}})
+                await _emit_ws({"module": "5.0 Uncertainty & Abstain Guard", "status": "started", "details": {"task": "Checking confidence threshold"}}, current_user.email)
                 m5_res = await execute_uncertainty_node(m4_res)
-                await manager.broadcast({"module": "5.0 Uncertainty & Abstain Guard", "status": "completed", "details": {"action": m5_res.get("guard_action")}})
+                await _emit_ws({"module": "5.0 Uncertainty & Abstain Guard", "status": "completed", "details": {"action": m5_res.get("guard_action")}}, current_user.email)
 
                 # M6: Beautifier (Final Answer)
-                await manager.broadcast({"module": "6.0 Beautifier & Generation", "status": "started", "details": {"task": "Writing NLP response"}})
+                await _emit_ws({"module": "6.0 Beautifier & Generation", "status": "started", "details": {"task": "Writing NLP response"}}, current_user.email)
                 m6_res = await execute_beautifier_node(m5_res, m1_res, request.query)
-                await manager.broadcast({"module": "6.0 Beautifier & Generation", "status": "completed", "details": {"headline": m6_res.get("headline_answer", "")[:80] + "..."}})
+                await _emit_ws({"module": "6.0 Beautifier & Generation", "status": "completed", "details": {"headline": m6_res.get("headline_answer", "")[:80] + "..."}}, current_user.email)
 
                 ci_ms = round((time.perf_counter() - ci_t0) * 1000)
                 return m1_res, m2_res, m3_res, m4_res, m5_res, m6_res, ci_ms
@@ -319,14 +350,14 @@ async def run_query(
             pipeline_result = await orchestrator.run(request.query)
             orch_latency_ms = round((time.perf_counter() - orch_t0) * 1000)
 
-            await manager.broadcast({
+            await _emit_ws({
                 "module": "5.0 LLM Synthesis & Response",
                 "status": "started",
                 "details": {
                     "task": "Generating Evidence-Grounded Synthesis",
                     "clusters": len(pipeline_result["clusters"])
                 }
-            })
+            }, current_user.email)
             
             final_response = await synthesis_engine.synthesize(
                 query=request.query,
@@ -344,14 +375,14 @@ async def run_query(
             detailed_synthesis = final_response.detailed_synthesis
             confidence_explanation = final_response.confidence_explanation
             
-            await manager.broadcast({
+            await _emit_ws({
                 "module": "5.0 LLM Synthesis & Response",
                 "status": "completed",
                 "details": {
                     "headline": headline_answer[:80] + "...",
                     "confidence": confidence_explanation
                 }
-            })
+            }, current_user.email)
             
         else:
             # --- STANDARD LLM PIPELINE (SINGLE RUN) ---
@@ -359,7 +390,7 @@ async def run_query(
             from schemas.pipeline import QueryRoutingInfo
             from services.pricing import build_token_breakdown, make_token_stage_entry
             provider = LLMProvider()
-            await manager.broadcast({"module": "Standard LLM Generation", "status": "started", "details": {"task": "Generating generic response"}})
+            await _emit_ws({"module": "Standard LLM Generation", "status": "started", "details": {"task": "Generating generic response"}}, current_user.email)
 
             std_t0 = time.perf_counter()
             today_str = datetime.utcnow().strftime("%Y-%m-%d")
@@ -437,7 +468,7 @@ async def run_query(
             ci_token_usage = real_token_breakdown["ci_totals"]["total_tokens"]
             competitor_tokens = real_token_breakdown["baseline"]["total_tokens"]
 
-            await manager.broadcast({"module": "Standard LLM Generation", "status": "completed", "details": {"headline": "Standard LLM Response ready.", "token_usage": std_tokens, "token_details": std_details}})
+            await _emit_ws({"module": "Standard LLM Generation", "status": "completed", "details": {"headline": "Standard LLM Response ready.", "token_usage": std_tokens, "token_details": std_details}}, current_user.email)
 
         if pipeline_mode == "real":
             ci_latency_ms = ci_only_latency_ms
@@ -489,14 +520,14 @@ async def run_query(
             )
         
         # Step 3: Complete execution
-        await manager.broadcast({
+        await _emit_ws({
             "module": "System",
             "status": "completed",
             "details": {
                 "message": f"Pipeline Completed (Mode: {pipeline_mode})",
                 "query": request.query
             }
-        })
+        }, current_user.email)
         
         # Save assistant compound message to R2 as JSON to prevent database bloat
         assistant_json = final_response.model_dump_json()
@@ -537,13 +568,17 @@ async def run_query(
         )
 
         return final_response
+    except HTTPException:
+        raise
     except Exception as e:
-        await manager.broadcast({
+        await _emit_ws({
             "module": "System",
             "status": "error",
             "details": {"error": str(e)}
-        })
+        }, current_user.email)
         raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        _ws_user_email.reset(ws_ctx)
 
 @router.post("/feedback", response_model=FeedbackResponse)
 async def submit_feedback(
@@ -552,97 +587,147 @@ async def submit_feedback(
     db: Session = Depends(get_db)
 ):
     """Layer 6: Human / Community Feedback & RLHF Model Preference Loop (Persisted in Supabase PostgreSQL)"""
-    fb_id = f"fb_{uuid.uuid4().hex[:8]}"
-    chat_id = feedback.chat_id or f"chat_{uuid.uuid4().hex[:8]}"
-    message_id = feedback.message_id or f"msg_{uuid.uuid4().hex[:8]}"
+    ws_ctx = _ws_user_email.set(current_user.email)
+    try:
+        fb_id = f"fb_{uuid.uuid4().hex[:8]}"
+        chat_id = feedback.chat_id or f"chat_{uuid.uuid4().hex[:8]}"
+        message_id = feedback.message_id or f"msg_{uuid.uuid4().hex[:8]}"
 
-    # Check if a record with this message_id already exists (update vs insert)
-    existing_record = db.query(ModelPreference).filter(ModelPreference.message_id == message_id).first()
-    if existing_record:
-        existing_record.preferred_model = feedback.preferred_model
-        existing_record.is_locked = feedback.is_locked
-        if feedback.comment:
-            existing_record.comment = feedback.comment
-        if feedback.competitor_model:
-            existing_record.competitor_model = feedback.competitor_model
-        if feedback.competitor_response:
-            existing_record.competitor_response = feedback.competitor_response
-        if feedback.ci_response:
-            existing_record.ci_response = feedback.ci_response
-        if feedback.competitor_latency_ms:
-            existing_record.competitor_latency_ms = feedback.competitor_latency_ms
-        if feedback.ci_latency_ms:
-            existing_record.ci_latency_ms = feedback.ci_latency_ms
-        db.commit()
-        db.refresh(existing_record)
-        fb_id = existing_record.feedback_id
-    else:
-        new_record = ModelPreference(
+        # Verify ownership of target chat and/or message before reading or updating preference rows
+        if feedback.chat_id:
+            chat_rec = db.query(Chat).filter(Chat.id == feedback.chat_id).first()
+            if chat_rec and (chat_rec.user_email or "").lower() != current_user.email.lower():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You do not have permission to submit feedback for this chat session.",
+                )
+
+        if feedback.message_id:
+            msg_rec = (
+                db.query(ChatMessage)
+                .filter(ChatMessage.id.in_([message_id, f"{message_id}_u", f"{message_id}_a"]))
+                .first()
+            )
+            if msg_rec:
+                parent_chat = db.query(Chat).filter(Chat.id == msg_rec.chat_id).first()
+                if parent_chat and (parent_chat.user_email or "").lower() != current_user.email.lower():
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="You do not have permission to vote on another user's message.",
+                    )
+                if feedback.chat_id and msg_rec.chat_id != feedback.chat_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Message does not belong to the specified chat session.",
+                    )
+                if not feedback.chat_id:
+                    chat_id = msg_rec.chat_id
+
+        # Check if a record with this message_id already exists (update vs insert)
+        existing_record = db.query(ModelPreference).filter(ModelPreference.message_id == message_id).first()
+        if existing_record:
+            if (existing_record.user_email or "").lower() != current_user.email.lower():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You cannot overwrite another user's vote.",
+                )
+            if feedback.chat_id and existing_record.chat_id != chat_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Vote record does not belong to this chat session.",
+                )
+            if existing_record.is_locked:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This preference vote is locked and cannot be overwritten.",
+                )
+
+            existing_record.preferred_model = feedback.preferred_model
+            existing_record.is_locked = feedback.is_locked
+            if feedback.comment:
+                existing_record.comment = feedback.comment
+            if feedback.competitor_model:
+                existing_record.competitor_model = feedback.competitor_model
+            if feedback.competitor_response:
+                existing_record.competitor_response = feedback.competitor_response
+            if feedback.ci_response:
+                existing_record.ci_response = feedback.ci_response
+            if feedback.competitor_latency_ms:
+                existing_record.competitor_latency_ms = feedback.competitor_latency_ms
+            if feedback.ci_latency_ms:
+                existing_record.ci_latency_ms = feedback.ci_latency_ms
+            db.commit()
+            db.refresh(existing_record)
+            fb_id = existing_record.feedback_id
+        else:
+            new_record = ModelPreference(
+                feedback_id=fb_id,
+                chat_id=chat_id,
+                message_id=message_id,
+                user_email=current_user.email,
+                query=feedback.query,
+                feedback_type=feedback.feedback_type,
+                preferred_model=feedback.preferred_model,
+                competitor_model=feedback.competitor_model or "OpenAI (GPT-4o-mini)",
+                competitor_response=feedback.competitor_response or "",
+                ci_response=feedback.ci_response or "",
+                competitor_latency_ms=feedback.competitor_latency_ms or 0,
+                ci_latency_ms=feedback.ci_latency_ms or 0,
+                is_locked=feedback.is_locked,
+                comment=feedback.comment,
+                cluster_id=feedback.cluster_id,
+                timestamp=int(time.time()),
+                time_str=datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
+            )
+            db.add(new_record)
+            db.commit()
+            db.refresh(new_record)
+
+        sync_feedback_vote(
+            db,
+            chat_id=chat_id,
+            message_id=message_id,
+            feedback_id=fb_id,
+            user_email=current_user.email,
+            query=feedback.query,
+            preferred_model=feedback.preferred_model,
+            competitor_model=feedback.competitor_model,
+            competitor_latency_ms=int(feedback.competitor_latency_ms or 0),
+            ci_latency_ms=int(feedback.ci_latency_ms or 0),
+            is_locked=bool(feedback.is_locked),
+            competitor_response=feedback.competitor_response or "",
+            ci_response=feedback.ci_response or "",
+        )
+
+        user_total_count = db.query(ModelPreference).filter(ModelPreference.user_email == current_user.email).count()
+
+        # Send telemetry only to the owning user's active WebSocket connections
+        await _emit_ws({
+            "module": "6.0 Human / Community Feedback Loop",
+            "status": "recorded",
+            "details": {
+                "feedback_id": fb_id,
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "type": feedback.feedback_type,
+                "preferred_model": feedback.preferred_model or "N/A",
+                "is_locked": feedback.is_locked,
+                "total_feedback_count": user_total_count,
+                "improvement_signal": "RLHF model preference locked and persisted to Supabase database"
+            }
+        }, current_user.email)
+
+        return FeedbackResponse(
+            status="recorded",
+            message="Preference choice locked and persisted in Supabase database.",
             feedback_id=fb_id,
             chat_id=chat_id,
             message_id=message_id,
-            user_email=current_user.email,
-            query=feedback.query,
-            feedback_type=feedback.feedback_type,
             preferred_model=feedback.preferred_model,
-            competitor_model=feedback.competitor_model or "OpenAI (GPT-4o-mini)",
-            competitor_response=feedback.competitor_response or "",
-            ci_response=feedback.ci_response or "",
-            competitor_latency_ms=feedback.competitor_latency_ms or 0,
-            ci_latency_ms=feedback.ci_latency_ms or 0,
-            is_locked=feedback.is_locked,
-            comment=feedback.comment,
-            cluster_id=feedback.cluster_id,
-            timestamp=int(time.time()),
-            time_str=datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
+            is_locked=feedback.is_locked
         )
-        db.add(new_record)
-        db.commit()
-        db.refresh(new_record)
-
-    sync_feedback_vote(
-        db,
-        chat_id=chat_id,
-        message_id=message_id,
-        feedback_id=fb_id,
-        user_email=current_user.email,
-        query=feedback.query,
-        preferred_model=feedback.preferred_model,
-        competitor_model=feedback.competitor_model,
-        competitor_latency_ms=int(feedback.competitor_latency_ms or 0),
-        ci_latency_ms=int(feedback.ci_latency_ms or 0),
-        is_locked=bool(feedback.is_locked),
-        competitor_response=feedback.competitor_response or "",
-        ci_response=feedback.ci_response or "",
-    )
-
-    total_count = db.query(ModelPreference).count()
-    
-    # Broadcast to telemetry clients
-    await manager.broadcast({
-        "module": "6.0 Human / Community Feedback Loop",
-        "status": "recorded",
-        "details": {
-            "feedback_id": fb_id,
-            "chat_id": chat_id,
-            "message_id": message_id,
-            "type": feedback.feedback_type,
-            "preferred_model": feedback.preferred_model or "N/A",
-            "is_locked": feedback.is_locked,
-            "total_feedback_count": total_count,
-            "improvement_signal": "RLHF model preference locked and persisted to Supabase database"
-        }
-    })
-    
-    return FeedbackResponse(
-        status="recorded",
-        message="Preference choice locked and persisted in Supabase database.",
-        feedback_id=fb_id,
-        chat_id=chat_id,
-        message_id=message_id,
-        preferred_model=feedback.preferred_model,
-        is_locked=feedback.is_locked
-    )
+    finally:
+        _ws_user_email.reset(ws_ctx)
 
 @router.get("/feedback/preferences")
 async def get_user_preferences(
@@ -769,9 +854,16 @@ async def reconcile_warehouse(
     return {"status": "reconciled", "kpis": summary["kpis"]}
 
 @router.get("/feedback/stats")
-async def get_feedback_stats(db: Session = Depends(get_db)):
-    """Retrieve Layer 6 continuous improvement metrics from Supabase database"""
-    all_prefs = db.query(ModelPreference).all()
+async def get_feedback_stats(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Retrieve Layer 6 continuous improvement metrics (scoped to current user unless admin)."""
+    role_val = current_user.role.value if hasattr(current_user.role, "value") else current_user.role
+    query = db.query(ModelPreference)
+    if role_val != "admin":
+        query = query.filter(ModelPreference.user_email == current_user.email)
+    all_prefs = query.all()
     total = len(all_prefs)
     helpful = sum(1 for f in all_prefs if f.feedback_type == "helpful")
     incorrect = sum(1 for f in all_prefs if f.feedback_type == "incorrect")

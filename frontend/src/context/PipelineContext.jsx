@@ -6,8 +6,8 @@ import { API_BASE, WS_PIPELINE_URL } from '../config';
 const PipelineContext = createContext(null);
 
 export function PipelineProvider({ children }) {
-  const { user } = useAuth();
-  const wsState = usePipelineWS(WS_PIPELINE_URL);
+  const { user, token } = useAuth();
+  const wsState = usePipelineWS(WS_PIPELINE_URL, token);
   const [currentData, setCurrentData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);

@@ -78,7 +78,10 @@ def delete_user_chat(
             chat.deleted_at = deleted_at
             chat.deleted_by = deleted_by
 
-        db.query(ModelPreference).filter(ModelPreference.chat_id == chat_id).update(
+        db.query(ModelPreference).filter(
+            ModelPreference.chat_id == chat_id,
+            ModelPreference.user_email == current_user.email,
+        ).update(
             {
                 ModelPreference.session_deleted: True,
                 ModelPreference.session_deleted_at: deleted_at,

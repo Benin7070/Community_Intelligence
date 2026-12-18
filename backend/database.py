@@ -117,6 +117,16 @@ def ensure_token_breakdown_columns():
     })
 
 
+def ensure_auth_security_columns():
+    """Idempotently add OTP brute-force lockout columns to the users table."""
+    _apply_column_migrations({
+        "users": [
+            ("otp_attempts", "INTEGER NOT NULL DEFAULT 0"),
+            ("otp_locked_until", "TIMESTAMP NULL"),
+        ],
+    })
+
+
 def ensure_site_settings_defaults():
     """Idempotently add provider column and migrate legacy 'gpt-4o' default to 'gpt-4o-mini'."""
     from sqlalchemy import inspect, text

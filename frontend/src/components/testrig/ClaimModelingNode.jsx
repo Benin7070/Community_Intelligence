@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Handle, Position } from '@xyflow/react';
 import { API_BASE } from '../../config';
+import { getAuthHeaders } from '../../utils/authHeaders';
 import Icon from '../common/Icon';
 
 export default function ClaimModelingNode({ data, isConnectable }) {
@@ -22,11 +23,14 @@ export default function ClaimModelingNode({ data, isConnectable }) {
     try {
       const response = await fetch(`${API_BASE}/testrig/model-claims`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ acquired_data: acquiredData }),
       });
 
-      if (!response.ok) throw new Error('Failed to extract claims.');
+      if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to extract claims.');
+      }
       const json = await response.json();
       setOutputJson(json);
 

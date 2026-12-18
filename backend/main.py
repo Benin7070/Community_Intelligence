@@ -15,6 +15,7 @@ from database import (
     engine,
     Base,
     SessionLocal,
+    ensure_auth_security_columns,
     ensure_soft_delete_columns,
     ensure_site_settings_defaults,
     ensure_token_breakdown_columns,
@@ -31,6 +32,7 @@ from activity import tracker
 # Initialize database tables with resilient fallback
 try:
     Base.metadata.create_all(bind=engine)
+    ensure_auth_security_columns()
     ensure_soft_delete_columns()
     ensure_token_breakdown_columns()
     ensure_site_settings_defaults()

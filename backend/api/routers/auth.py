@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+import hmac
 import secrets
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -49,6 +50,115 @@ from schemas.auth import (
 
 router = APIRouter()
 
+MAX_OTP_ATTEMPTS = 5
+OTP_LOCKOUT_MINUTES = 15
+OTP_TTL_MINUTES = 10
+
+
+def _serialize_user(user: User) -> dict:
+    """Serialize a User ORM row into the API user payload shape."""
+    role_val = user.role.value if hasattr(user.role, "value") else user.role
+    return {
+        "id": user.id,
+        "email": user.email,
+        "role": role_val,
+        "has_password": bool(user.hashed_password),
+        "is_suspended": 1 if user.is_suspended else 0,
+        "bypass_maintenance": 1 if user.bypass_maintenance else 0,
+    }
+
+
+def _build_token_response(user: User) -> dict:
+    """Issue a signed JWT and serialized user payload for an active user."""
+    user_payload = _serialize_user(user)
+    access_token = create_access_token(
+        data={"sub": user.email, "role": user_payload["role"]},
+        expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
+    )
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user": user_payload,
+    }
+
+
+def _ensure_not_suspended(user: Optional[User]) -> None:
+    """Reject authentication or OTP actions for suspended accounts."""
+    if user and user.is_suspended:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account suspended. Please contact an administrator.",
+        )
+
+
+def _issue_user_otp(user: User, db: Session) -> str:
+    """Issue a fresh 6-digit OTP unless the account is currently brute-force locked."""
+    now = datetime.utcnow()
+    if user.otp_locked_until and user.otp_locked_until > now:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed verification attempts. Please try again later.",
+        )
+
+    otp = "".join([str(secrets.randbelow(10)) for _ in range(6)])
+    user.otp = otp
+    user.otp_expiry = now + timedelta(minutes=OTP_TTL_MINUTES)
+    user.otp_attempts = 0
+    user.otp_locked_until = None
+    db.commit()
+    return otp
+
+
+def _verify_user_otp_or_raise(user: User, submitted_otp: str, db: Session) -> None:
+    """Validate an OTP with constant-time compare, attempt tracking, and temporary lockout."""
+    now = datetime.utcnow()
+    if user.otp_locked_until and user.otp_locked_until > now:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed verification attempts. Please try again later.",
+        )
+
+    if not user.otp:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid verification code. Please request a new code.",
+        )
+
+    if user.otp_expiry and user.otp_expiry < now:
+        user.otp = None
+        user.otp_expiry = None
+        user.otp_attempts = 0
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Verification code has expired. Please request a new code.",
+        )
+
+    candidate = (submitted_otp or "").strip()
+    if not hmac.compare_digest(user.otp, candidate):
+        attempts = (user.otp_attempts or 0) + 1
+        user.otp_attempts = attempts
+        if attempts >= MAX_OTP_ATTEMPTS:
+            # Destroy active OTP immediately so it cannot be retried and enforce cooldown.
+            user.otp = None
+            user.otp_expiry = None
+            user.otp_locked_until = now + timedelta(minutes=OTP_LOCKOUT_MINUTES)
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many failed verification attempts. Verification locked; please try again later.",
+            )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid verification code.",
+        )
+
+    user.otp = None
+    user.otp_expiry = None
+    user.otp_attempts = 0
+    user.otp_locked_until = None
+
 # -----------------------------------------------------------------------------
 # Authentication & Registration Endpoints
 # -----------------------------------------------------------------------------
@@ -77,77 +187,59 @@ def login_password(request: PasswordLoginRequest, db: Session = Depends(get_db))
     """Authenticate using email and password."""
     norm_email = request.email.lower().strip()
     user = db.query(User).filter(User.email == norm_email).first()
-    
+
     if not user:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, 
+            status_code=status.HTTP_400_BAD_REQUEST,
             detail="Account not found. Please sign up first."
         )
-        
+
+    _ensure_not_suspended(user)
+
     if not user.hashed_password:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, 
+            status_code=status.HTTP_400_BAD_REQUEST,
             detail="No password configured for this account. Please sign in with OTP verification."
         )
-        
+
     if not verify_password(request.password, user.hashed_password):
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, 
+            status_code=status.HTTP_400_BAD_REQUEST,
             detail="Incorrect password. Please try again or use OTP sign-in."
         )
-        
-    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(
-        data={"sub": user.email, "role": user.role.value}, 
-        expires_delta=access_token_expires
-    )
-    
-    return {
-        "access_token": access_token,
-        "token_type": "bearer",
-        "user": {
-            "id": user.id,
-            "email": user.email,
-            "role": user.role.value,
-            "has_password": bool(user.hashed_password),
-            "is_suspended": 1 if user.is_suspended else 0,
-            "bypass_maintenance": 1 if user.bypass_maintenance else 0
-        }
-    }
+
+    return _build_token_response(user)
 
 @router.post("/register-otp")
 async def send_register_otp(request: RegisterOtpRequest, db: Session = Depends(get_db)):
     """Dispatch verification code for new user registration."""
     norm_email = request.email.lower().strip()
     user = db.query(User).filter(User.email == norm_email).first()
-    
+
+    _ensure_not_suspended(user)
+
     if user and user.hashed_password:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="An account with this email already exists. Please log in."
         )
-        
+
     if not user:
         user = User(email=norm_email, role=RoleEnum.normal)
         db.add(user)
         db.commit()
         db.refresh(user)
 
-    otp = "".join([str(secrets.randbelow(10)) for _ in range(6)])
-    user.otp = otp
-    user.otp_expiry = datetime.utcnow() + timedelta(minutes=10)
-    db.commit()
-
-    # Dispatch Official OTP Email via SMTP2GO
+    otp = _issue_user_otp(user, db)
     await send_otp_email(to_email=user.email, otp=otp)
-    
+
     return {"message": "Verification code sent to email"}
 
 @router.post("/register", response_model=Token)
 def register(request: RegisterRequest, db: Session = Depends(get_db)):
     """Complete registration by verifying OTP and saving the password."""
     norm_email = request.email.lower().strip()
-    
+
     if len(request.password) < 6:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -161,22 +253,17 @@ def register(request: RegisterRequest, db: Session = Depends(get_db)):
             detail="Registration session not found. Please request a verification code."
         )
 
-    if not user.otp or user.otp != request.otp.strip():
+    _ensure_not_suspended(user)
+
+    if user.hashed_password:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid verification code. Please check your email."
+            detail="An account with this email already exists. Please log in."
         )
 
-    if user.otp_expiry and user.otp_expiry < datetime.utcnow():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Verification code has expired. Please request a new one."
-        )
+    _verify_user_otp_or_raise(user, request.otp, db)
 
-    # Save hashed password and clear OTP
     user.hashed_password = get_password_hash(request.password)
-    user.otp = None
-    user.otp_expiry = None
     sync_user_dimension(
         db,
         user.email,
@@ -187,46 +274,26 @@ def register(request: RegisterRequest, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(user)
 
-    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(
-        data={"sub": user.email, "role": user.role.value},
-        expires_delta=access_token_expires
-    )
-
-    return {
-        "access_token": access_token,
-        "token_type": "bearer",
-        "user": {
-            "id": user.id,
-            "email": user.email,
-            "role": user.role.value,
-            "has_password": bool(user.hashed_password),
-            "is_suspended": 1 if user.is_suspended else 0,
-            "bypass_maintenance": 1 if user.bypass_maintenance else 0
-        }
-    }
+    return _build_token_response(user)
 
 @router.post("/request-otp")
 async def request_otp(request: OTPRequest, db: Session = Depends(get_db)):
     """Dispatch verification code for OTP login."""
     norm_email = request.email.lower().strip()
     user = db.query(User).filter(User.email == norm_email).first()
-    
+
+    _ensure_not_suspended(user)
+
     if not user:
-        user = User(email=norm_email, role=request.role)
+        # Never honor any client-supplied role during self-registration/OTP login.
+        user = User(email=norm_email, role=RoleEnum.normal)
         db.add(user)
         db.commit()
         db.refresh(user)
 
-    # Generate 6-digit OTP
-    otp = "".join([str(secrets.randbelow(10)) for _ in range(6)])
-    user.otp = otp
-    user.otp_expiry = datetime.utcnow() + timedelta(minutes=10)
-    db.commit()
-
-    # Dispatch Official OTP Email via SMTP2GO
+    otp = _issue_user_otp(user, db)
     await send_otp_email(to_email=user.email, otp=otp)
-    
+
     return {"message": "OTP sent to email"}
 
 @router.post("/verify-otp", response_model=Token)
@@ -234,39 +301,15 @@ def verify_otp(request: OTPVerify, db: Session = Depends(get_db)):
     """Verify 6-digit OTP and issue JWT session token."""
     norm_email = request.email.lower().strip()
     user = db.query(User).filter(User.email == norm_email).first()
-    
+
     if not user:
         raise HTTPException(status_code=400, detail="User not found")
-        
-    if not user.otp or user.otp != request.otp.strip():
-        raise HTTPException(status_code=400, detail="Invalid OTP code.")
-        
-    if user.otp_expiry and user.otp_expiry < datetime.utcnow():
-        raise HTTPException(status_code=400, detail="OTP code has expired.")
-        
-    # Clear OTP
-    user.otp = None
-    user.otp_expiry = None
+
+    _ensure_not_suspended(user)
+    _verify_user_otp_or_raise(user, request.otp, db)
     db.commit()
-    
-    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(
-        data={"sub": user.email, "role": user.role.value}, 
-        expires_delta=access_token_expires
-    )
-    
-    return {
-        "access_token": access_token,
-        "token_type": "bearer",
-        "user": {
-            "id": user.id,
-            "email": user.email,
-            "role": user.role.value,
-            "has_password": bool(user.hashed_password),
-            "is_suspended": 1 if user.is_suspended else 0,
-            "bypass_maintenance": 1 if user.bypass_maintenance else 0
-        }
-    }
+
+    return _build_token_response(user)
 
 # -----------------------------------------------------------------------------
 # Admin User Management & System Health Endpoints
@@ -507,15 +550,7 @@ async def get_system_health(
 def get_users(db: Session = Depends(get_db), current_user: User = Depends(get_current_admin)):
     """Retrieve all registered users (Admin Only)."""
     users = db.query(User).order_by(User.id.asc()).all()
-    res = []
-    for u in users:
-        res.append({
-            "id": u.id,
-            "email": u.email,
-            "role": u.role,
-            "has_password": bool(u.hashed_password)
-        })
-    return res
+    return [_serialize_user(u) for u in users]
 
 @router.post("/users", response_model=UserResponse)
 def create_user(
@@ -541,15 +576,10 @@ def create_user(
     )
     db.commit()
     db.refresh(user)
-    return {
-        "id": user.id,
-        "email": user.email,
-        "role": user.role,
-        "has_password": bool(user.hashed_password)
-    }
+    return _serialize_user(user)
 
 @router.delete("/users/{user_id}")
-def delete_user(
+async def delete_user(
     user_id: int, 
     db: Session = Depends(get_db), 
     current_user: User = Depends(get_current_admin)
@@ -574,6 +604,8 @@ def delete_user(
         is_account_deleted=True,
     )
     db.commit()
+    from api.routers.websocket import manager
+    await manager.disconnect_user(user_email)
     return {"message": "User deleted successfully", "id": user_id}
 
 @router.put("/users/{user_id}/role", response_model=UserResponse)
@@ -602,12 +634,7 @@ def update_user_role(
     )
     db.commit()
     db.refresh(user)
-    return {
-        "id": user.id,
-        "email": user.email,
-        "role": user.role,
-        "has_password": bool(user.hashed_password)
-    }
+    return _serialize_user(user)
 
 @router.put("/users/{user_id}/password")
 def reset_user_password(
@@ -627,7 +654,7 @@ def reset_user_password(
     return {"message": f"Password updated for {user.email}"}
 
 @router.put("/users/{user_id}/suspend", response_model=UserResponse)
-def suspend_user(
+async def suspend_user(
     user_id: int,
     request: UserSuspendRequest,
     db: Session = Depends(get_db),
@@ -651,14 +678,10 @@ def suspend_user(
     )
     db.commit()
     db.refresh(user)
-    return {
-        "id": user.id,
-        "email": user.email,
-        "role": user.role,
-        "has_password": bool(user.hashed_password),
-        "is_suspended": 1 if user.is_suspended else 0,
-        "bypass_maintenance": 1 if user.bypass_maintenance else 0
-    }
+    if user.is_suspended:
+        from api.routers.websocket import manager
+        await manager.disconnect_user(user.email)
+    return _serialize_user(user)
 
 @router.put("/users/{user_id}/bypass", response_model=UserResponse)
 def update_user_bypass(
@@ -829,12 +852,7 @@ async def request_password_reset_otp(
     db: Session = Depends(get_db)
 ):
     """Dispatch 6-digit OTP code to the authenticated user's email to authorize a password reset."""
-    otp = "".join([str(secrets.randbelow(10)) for _ in range(6)])
-    current_user.otp = otp
-    current_user.otp_expiry = datetime.utcnow() + timedelta(minutes=10)
-    db.commit()
-
-    # Dispatch Official OTP Email via SMTP2GO
+    otp = _issue_user_otp(current_user, db)
     await send_otp_email(to_email=current_user.email, otp=otp)
     return {"message": f"Verification code sent to {current_user.email}"}
 
@@ -851,21 +869,8 @@ def verify_password_reset(
             detail="Password must be at least 6 characters long."
         )
 
-    if not current_user.otp or current_user.otp != request.otp.strip():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or incorrect verification code."
-        )
-
-    if current_user.otp_expiry and current_user.otp_expiry < datetime.utcnow():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Verification code has expired. Please request a new code."
-        )
-
+    _verify_user_otp_or_raise(current_user, request.otp, db)
     current_user.hashed_password = get_password_hash(request.new_password)
-    current_user.otp = None
-    current_user.otp_expiry = None
     db.commit()
     db.refresh(current_user)
     return {"message": "Password updated successfully!"}

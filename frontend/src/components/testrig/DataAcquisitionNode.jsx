@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Handle, Position } from '@xyflow/react';
 import { API_BASE } from '../../config';
+import { getAuthHeaders } from '../../utils/authHeaders';
 import Icon from '../common/Icon';
 
 export default function DataAcquisitionNode({ data, isConnectable }) {
@@ -12,8 +13,10 @@ export default function DataAcquisitionNode({ data, isConnectable }) {
   const [sources, setSources] = useState([]);
 
   useEffect(() => {
-    fetch(`${API_BASE}/testrig/m1-sources`)
-      .then((res) => res.json())
+    fetch(`${API_BASE}/testrig/m1-sources`, {
+      headers: getAuthHeaders(),
+    })
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((d) => {
         if (d.sources) setSources(d.sources);
       })
@@ -34,18 +37,23 @@ export default function DataAcquisitionNode({ data, isConnectable }) {
       const activeSourceIds = sources.filter((s) => s.active).map((s) => s.id);
       const response = await fetch(`${API_BASE}/testrig/acquire`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           query,
           active_sources: activeSourceIds,
         }),
       });
 
+      if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to acquire posts from backend.');
+      }
+
       const finalOutput = await response.json();
       setOutputJson(finalOutput);
       data.onExecute?.(finalOutput);
-    } catch {
-      setErrorMsg('Failed to acquire posts from backend.');
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to acquire posts from backend.');
     } finally {
       setIsLoading(false);
     }

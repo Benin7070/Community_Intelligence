@@ -20,6 +20,8 @@ class User(Base):
     # OTP fields
     otp = Column(String, nullable=True)
     otp_expiry = Column(DateTime, nullable=True)
+    otp_attempts = Column(Integer, default=0, nullable=False, server_default="0")
+    otp_locked_until = Column(DateTime, nullable=True)
     
     is_suspended = Column(Boolean, default=False, nullable=False)
     bypass_maintenance = Column(Boolean, default=False, nullable=False)

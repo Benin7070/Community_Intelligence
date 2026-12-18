@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Handle, Position } from '@xyflow/react';
 import { API_BASE } from '../../config';
+import { getAuthHeaders } from '../../utils/authHeaders';
 
 export default function ClassifierNode({ data }) {
   const [outputJson, setOutputJson] = useState(null);
@@ -17,7 +18,7 @@ export default function ClassifierNode({ data }) {
     try {
       const res = await fetch(`${API_BASE}/testrig/classify`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ query: inputData.data.text }),
       });
 
